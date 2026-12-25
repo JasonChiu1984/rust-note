@@ -1,0 +1,146 @@
+lib|公開介面與模組邊界|16|哪些名稱能由另一個 crate 引用？|cargo check --locked --all-targets|函式庫與二進位都能用受允許的公開路徑建置。
+主冊章號 16
+在 tests/cli.rs 以 105 筆收貨建立歷史，每筆 2 件。第 9 行讓外部程式取得 Store，公開的 committed 方法由第 5 行納入。要求序號 102 時，回放會跨過 100 列頁界，得到 204 件。測試啟動執行檔並讀取 JSON，核對 through 為 102。若直接呼叫函式庫，第 10 行還能讓呼叫端用 harbor::Report 標註成功值。整段操作不需公開資料庫連線。
+重匯出名稱本身不會多做執行期轉換。真正成本在方法呼叫，例如 committed 重播事件。公開更多內部路徑還會增加後續改名、替換儲存層的相容性成本。
+公開介面與模組邊界架構圖
+Cargo 建置（編譯） → lib.rs
+main.rs 與測試（匯入） → lib.rs
+lib.rs（公開路徑） → api、domain、runtime
+lib.rs（私有模組） → db
+lib.rs（私有模組） → stock 與 orders
+db（定義） → Store
+stock 與 orders（實作方法） → Store
+lib.rs（私有模組） → history
+history（定義） → Report
+history（實作方法） → Store
+lib.rs（重新匯出） → Store
+lib.rs（重新匯出） → Report
+公開介面與模組邊界流程圖
+外部程式匯入型別 → 模組路徑可見？
+模組路徑可見？（否） → 拒絕私有路徑
+模組路徑可見？（是） → 型別於該處公開？
+型別於該處公開？（否） → 拒絕私有型別
+型別於該處公開？（以Store為例） → 匯入 Store 型別
+匯入 Store 型別（取得實例後） → 由實例呼叫 committed
+../src/lib.rs　｜　逐行導讀
+1–1　套件的設計契約
+1 //! Harbor — 同步的交易核心，外層提供非同步的 HTTP 與清理工作。   ｜ //! 是 crate 層級的內部文件註解。cargo doc 會把它放在函式庫入口，說明同步交易與非同步介面的分工。
+2–8　決定哪些路徑可見
+2 pub mod api;   ｜ 公開 api 子模組，外部執行檔可透過 harbor::api::router 組裝路由。模組公開後，裡面的私有處理函式仍受限。
+3 mod db;   ｜ 編譯 db.rs 並把 db 路徑留在此 crate。兄弟模組能引用經授權的項目，外部不能經 harbor::db 直接到達它們。
+4 pub mod domain;   ｜ 讓呼叫端使用 harbor::domain::Line 等資料契約。這不會自動把 Line 引入呼叫端的名稱空間。
+5 mod history;   ｜ 把回放邏輯編入同一函式庫。history 路徑私有，該檔為 Store 增加的公開固有方法仍可從 Store 呼叫。
+6 mod orders;   ｜ 納入建單、狀態轉移與掃描的實作。外部能呼叫 Store::hold，但 orders 內部的 transition 輔助函式維持私有。
+7 pub mod runtime;   ｜ 公開 runtime 路徑以便主程式建立 Service。Rust 執行階段的啟動仍由 main.rs 的 Tokio 巨集負責。
+8 mod stock;   ｜ 納入收貨、庫存及流水實作。stock::record 用 pub(crate) 給 orders 共用，外部無法用它繞過交易規則。
+9–10　對外提供穩定名稱
+9 pub use db::Store;   ｜ 重新匯出公開型別 Store，外部只需 use harbor::Store。此處建立可見名稱，沒有配置額外資料或複製連線。例如用 Store::existing 開啟已建置的資料庫，取得 db 後再用 db.committed(102)。固有方法不能以 use harbor::Store::committed 匯入。
+10 pub use history::Report;   ｜ 用同樣方式公開 Report，讓使用者能為 committed 的成功值標註型別、讀取 through 和 stock。名稱來源仍是 history。
+從公開介面讀取報表
+只傳一個 0 到 99 的十進位序號。使用 1 至 2 位 ASCII 數字，不加正負號。模擬有兩筆連續單列提交的資料，依序輸出要求值與回報末筆。Rust 實際引用公開 Report 並填入空向量，Python 和 Go 以僅含兩個整數的資料物件重現讀取動作。這裡不含儲存層，不能把 min 套用在有多品項交易的歷史。
+公開邊界 ｜ 套件 __init__.py 匯入名稱，__all__ 影響星號匯入。 ｜ 套件層級識別字首字母大寫可匯出，internal 另限制誰能匯入。 ｜ 用 pub mod 公開路徑，或在私有模組中宣告 pub 項目再 pub use。
+內部協作 ｜ 前置底線是慣例，外部仍能主動引用。 ｜ 未匯出名稱在同一 package 的其他檔案可用。 ｜ pub(crate) 將範圍限於當前 crate，函式庫與命令列執行檔的邊界不同。
+組合方法 ｜ class 定義方法，跨檔可用組合與委派。 ｜ 同 package 不同檔案可為本地命名型別宣告方法。 ｜ 本地型別的固有 impl 可分散在數個模組，仍由接收者型別決定方法查找。
+輸出紀錄 ｜ dataclass 產生建構邏輯，型別註記不強制執行期驗證。 ｜ struct 大寫欄位供其他 package 或 JSON 編碼器讀取。 ｜ Report 欄位需分別公開，derive Serialize 決定可否直接交給 serde_json。
+0 ｜ 0 0 ｜ 初始空位置。
+1 ｜ 1 1 ｜ 第一筆可用。
+2 ｜ 2 2 ｜ 恰好位在末筆。
+9 ｜ 9 2 ｜ 保留原始要求，實際只回報到 2。
+python3 m01/main.py 0
+frozen=True 會攔下一般欄位賦值與刪除。例如 del report.through 會拋出 FrozenInstanceError。若欄位指向 list，仍可修改該串列的內容。要保護巢狀資料，請連同內部元素一併選用不可變型別。
+Python · 從公開介面讀取報表架構圖
+CLI 參數 → Python 腳本
+Python 腳本（使用） → dataclass
+dataclass（資料） → 凍結欄位
+dataclass（處理結果） → Python 腳本 · 讀取要求與末筆
+Python 腳本 · 讀取要求與末筆（列印） → 標準輸出
+Python · 從公開介面讀取報表流程圖
+取得要求 n / dataclass → n 大於 2？
+n 大於 2？（是） → 末筆採用 2
+n 大於 2？（否） → 末筆沿用 n
+末筆採用 2 → 讀回兩個欄位
+末筆沿用 n → 讀回兩個欄位
+m01/main.py　｜　逐行導讀
+1 from dataclasses import dataclass   ｜ 從標準庫取得資料類別裝飾器，讓這個公開回報物件具備欄位建構與相等比較。
+2 import sys   ｜ 透過 argv 取得受控實驗的要求序號。
+3    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+4    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+5 @dataclass(frozen=True)   ｜ 資料類別產生的 __setattr__ 與 __delattr__ 會拒絕一般欄位賦值與刪除。Rust 端由不可變綁定和借用規則在編譯期限制修改，本例只讀取兩個欄位。
+6 class Report:   ｜ 以名稱呈現給呼叫端的簡化資料契約，省去庫存內容。
+7     requested: int   ｜ 保存原要求值，以免把要求與可提供的結果混為一談。
+8     through: int   ｜ 保存這份固定資料所知、未超過要求的末筆。
+9    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+10    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+11 n = int(sys.argv[1])   ｜ 實驗傳入非負十進位字串。Python 的 int 也可接受其他寫法，這裡只測指定文法。
+12 report = Report(n, min(n, 2))   ｜ 模擬連續兩筆單列提交，0、1、2 都是可選位置。
+13 print(report.requested, report.through)   ｜ 經公開欄位讀取兩個數字，保留要求超過末筆時的差距。
+go run -buildvcs=false -mod=readonly ./m01 0
+main 套件不能直接作為可重用函式庫。移出命令套件並保留大寫名稱。
+Go · 從公開介面讀取報表架構圖
+CLI 參數 → Go main
+Go main（使用） → Report struct
+Report struct（資料） → 匯出欄位
+Report struct（處理結果） → Go main · 讀取要求與末筆
+Go main · 讀取要求與末筆（列印） → 標準輸出
+Go · 從公開介面讀取報表流程圖
+取得要求 n / Report struct → n 大於 2？
+n 大於 2？（是） → 末筆採用 2
+n 大於 2？（否） → 末筆沿用 n
+末筆採用 2 → 讀回兩個欄位
+末筆沿用 n → 讀回兩個欄位
+m01/main.go　｜　逐行導讀
+1 package main   ｜ 這個單檔執行範例是獨立命令。若要跨套件重用 Report，需把它移到可匯入的套件。
+2    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+3 import (   ｜ 一次匯入輸出、參數和數字解析工具。
+4 	"fmt"   ｜ Println 依序輸出兩個整數並以空格分隔。
+5 	"os"   ｜ Args 保留命令列引數，第一個使用者引數位於索引 1。
+6 	"strconv"   ｜ ParseInt 提供明確的十進位和有號位寬。
+7 )   ｜ 結束匯入區，以下定義輸出契約。
+8    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+9 type Report struct {   ｜ 宣告具名結構，首字母大寫是匯出名稱的條件。
+10 	Requested int64   ｜ 保留請求的原始序號，對應 Rust i64 欄位。
+11 	Through   int64   ｜ 存實際可提供的末筆號。兩個欄位都大寫才能從其他套件直接選取。
+12 }   ｜ 結束精簡報表的型別宣告。
+13    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+14 func main() {   ｜ 以命令入口扮演報表消費者。
+15 	n, err := strconv.ParseInt(os.Args[1], 10, 64)   ｜ 限十進位、有號 64 位元。參數個數由題目保證。
+16 	if err != nil {   ｜ 解析失敗或超界時不可沿用回傳的數值。
+17 		panic(err)   ｜ 示範程式以非零狀態中止，防止把錯誤資料當成末筆。
+18 	}   ｜ 成功才進入建立報表的路徑。
+19 	r := Report{Requested: n, Through: min(n, 2)}   ｜ 假設只有兩筆連續單列交易，指定欄位名稱避免互換。
+20 	fmt.Println(r.Requested, r.Through)   ｜ 從結構讀回兩欄，和另外兩種語言對照。
+21 }   ｜ 結束命令，資料值離開作用域。
+cargo run --locked --quiet --bin m01 -- 0
+只匯出 Report 不保證欄位也公開。此結構的三個欄位各有 pub，才能在外部使用常值。
+Rust · 從公開介面讀取報表架構圖
+CLI 參數 → Rust main
+Rust main（使用） → harbor::Report
+harbor::Report（資料） → pub 欄位
+harbor::Report（處理結果） → Rust main · 讀取要求與末筆
+Rust main · 讀取要求與末筆（列印） → 標準輸出
+harbor 函式庫（提供） → harbor::Report
+Rust · 從公開介面讀取報表流程圖
+取得要求 n / harbor::Report → n 大於 2？
+n 大於 2？（是） → 末筆採用 2
+n 大於 2？（否） → 末筆沿用 n
+末筆採用 2 → 讀回兩個欄位
+末筆沿用 n → 讀回兩個欄位
+m01/main.rs　｜　逐行導讀
+1 use harbor::Report;   ｜ 由 lib.rs 第 10 行提供的公開路徑取型別。直接使用 harbor::history::Report 會被私有模組擋下。
+2    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+3 fn main() -> Result<(), Box<dyn std::error::Error>> {   ｜ 允許用問號同時傳遞參數缺漏與解析錯誤。
+4     let n: i64 = std::env::args().nth(1).ok_or("missing")?.parse()?;   ｜ 取第一個引數，成功後依左側型別解析成與 Report 相同寬度的數值。
+5     let r = Report {   ｜ 從外部 crate 用具名欄位建構正式資料型別，必須提供全部欄位。
+6         requested: n,   ｜ i64 是 Copy，寫入原始要求後 n 仍可使用。
+7         through: n.min(2),   ｜ 此實驗假設提交位置連續，將輸出限至 2。真正的稀疏交易邊界另看第 07 組。
+8         stock: Vec::new(),   ｜ 以空向量滿足欄位型別，省略真實回放。這個人工紀錄不可當作庫存快照。
+9     };   ｜ 結束結構常值，r 擁有向量。
+10     println!("{} {}", r.requested, r.through);   ｜ 呼叫端只依賴公開欄位，無須 import 私有 history 模組。
+11     Ok(())   ｜ 成功結果讓程序正常結束。
+12 }   ｜ 離開入口作用域並釋放 r 及其向量。
+除錯　找不到 harbor::db::Store ｜ 第 3 行 db 沒有 pub，二進位與整合測試各自是另一個 crate。 ｜ 改用第 9 行的 harbor::Store，在套件根目錄跑 cargo check --locked --all-targets。
+除錯　匯入 Store 後仍不能呼叫 write ｜ 第 9 行重匯出型別，Store::write 本身只有 pub(crate)。 ｜ 測交易請經 hold 等公開方法。只有函式庫內能直接呼叫 write。
+除錯　移除 mod stock 後多個方法消失 ｜ 第 8 行將另一個 impl Store 納入 crate，orders 還需要 stock::record。 ｜ 恢復宣告，核對 receive 和 events 都能解析。檔案存在不代表會自動編入。
+除錯　把外部 API 模組改名造成服務無法建置 ｜ 第 2、7 行的公開路徑也被 main.rs 使用。 ｜ 先列出外部 use，再用 pub use 保留相容名稱。以主程式和整合測試作消費者驗證。
+把 history 改成私有是否會讓 committed 無法使用？
+現況已經是私有路徑。方法在 Store 的公開 impl 介面上，並且 Report 也已重新匯出，外部可正常使用。

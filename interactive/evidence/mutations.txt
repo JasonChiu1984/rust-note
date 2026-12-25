@@ -1,0 +1,13 @@
+m01 8/8 invalid inputs to load_cases rejected
+m02 8/8 invalid inputs to load_cases rejected
+m03 8/8 invalid inputs to load_cases rejected
+m04 8/8 invalid inputs to load_cases rejected
+m05 8/8 invalid inputs to load_cases rejected
+m06 8/8 invalid inputs to load_cases rejected
+m07 8/8 invalid inputs to load_cases rejected
+m08 8/8 invalid inputs to load_cases rejected
+m09 8/8 invalid inputs to load_cases rejected
+m10 8/8 invalid inputs to load_cases rejected
+m11 8/8 invalid inputs to load_cases rejected
+m12 8/8 invalid inputs to load_cases rejected
+96/96 malformed case lists rejected

@@ -1,0 +1,17 @@
+比對第五版 ZIP 中的 276 個檔案。修訂副本僅以下 4 份不同，正式專案、SQL、實驗程式及案例未改。
+
+harbor/README.md
+原版 SHA-256  4fbe5b6bba87aaf02975122f0a5d0bc1fd29d202ea817bec663cbda276ef4834
+修訂 SHA-256  d5d68202f602af8b8df0f846fb5b795568bb9da52f8365799f78803b46a3de6c
+
+harbor/modules/Modules.html
+原版 SHA-256  4c283c5ca8ad447915656ad9d651b60cd64a0c058ea7fd0c5ba82b94bca18ade
+修訂 SHA-256  ee740e4ebadabe6a232cd96799e7714b7f5f2da2b00ac078ababc4ec8bea789e
+
+harbor/modules/README.md
+原版 SHA-256  dda274bdec36a610d12b74d651017f75e44bd4f2c42a39a7212db8444933542f
+修訂 SHA-256  5fa830d1046cbef61320c9076b485899e41f2799e02bb3bd2aea192f693ee239
+
+harbor/modules/verify.py
+原版 SHA-256  4597d015aaf502c0cb168abadec85c16eb9fbe3896f81c2bf87b334a9ee36d8a
+修訂 SHA-256  08d64779803bacfc505609a01b93edfc3b57439136749b2c6691567b218f80e2

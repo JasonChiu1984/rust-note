@@ -1,0 +1,8 @@
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.07s
+parse: 28 rows x 3 OK
+batch: 169 rows x 3 OK
+queue: 6 rows x 3 OK
+queue: 64 rows x 3 OK
+queue: 3 rows x 3 OK
+queue: 2 rows x 3 OK
+queue: 0 rows x 3 OK

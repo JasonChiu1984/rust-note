@@ -1,0 +1,220 @@
+schema|表結構、索引與約束|18|外鍵、CHECK 和不可變流水各自守住什麼？|cargo test --locked --test business ledger_guards_and_orphans|改寫與刪除失敗，刻意製造的孤立品號能被查到。
+主冊章號 18
+用 A 收貨 10 件，接著預約 3 件。第 4–6 行形成 7、3、0 的帳面值，三者加總仍為 10。若接著確認，同一筆訂單會有 held 及 confirmed 兩種事件。第 30 行允許這兩種不同 kind 共存，同一單號和 SKU 再寫一次 confirmed 才會遇到唯一限制。重送應在狀態機內先返回。
+索引能縮小到期掃描範圍，也會增加寫入維護及儲存成本。due 按狀態與期限排序，若查詢只按期限且未限定狀態，不應假定可用同一條連續索引範圍。請用 EXPLAIN QUERY PLAN 檢查實際計畫。
+表結構、索引與約束架構圖
+Store::init（空庫） → schema.sql
+schema.sql（建立） → stock
+schema.sql → receipts
+schema.sql → orders
+schema.sql → ledger
+receipts（SKU外鍵） → stock
+ledger（SKU外鍵） → stock
+orders → due 索引
+ledger → per_sku 索引
+ledger → 防改寫觸發器
+表結構、索引與約束流程圖
+初始化連線 → 識別碼與 v2 相符？
+識別碼與 v2 相符？（是） → 直接返回
+識別碼與 v2 相符？（否） → 允許建庫或升級？
+允許建庫或升級？（否） → 拒絕或請求升級
+允許建庫或升級？（是） → 取寫鎖並重查
+取寫鎖並重查 → 鎖內判定
+鎖內判定（新空庫） → schema.sql 建 v1
+鎖內判定（升級v1） → v2.sql
+鎖內判定（已是v2） → 提交
+鎖內判定（不相容） → 拒絕或請求升級
+schema.sql 建 v1 → v2.sql
+v2.sql → 提交
+../src/schema.sql　｜　逐行導讀
+1–8　商品與總量上限
+1 -- 僅供 v1 新資料庫或同版重開。所有欄位以 STRICT 約束儲存類型。   ｜ 「同版重開」只指已有資料庫可再次開啟。切勿重跑這份腳本，即使 v1 也會在第 36 行遇到同名觸發器。正式程式只在鎖內查明空庫後執行，接續套用 v2.sql。
+2 CREATE TABLE IF NOT EXISTS stock(   ｜ 只在沒有同名表時建立 stock。IF NOT EXISTS 不會檢查既有欄位是否符合預期，版本與物件檢查由外層負責。
+3     sku TEXT PRIMARY KEY,   ｜ 每個 SKU 對應一個主鍵。STRICT 表的這個文字主鍵不能為 NULL，預設二進位比較可區分 A 與 a。
+4     available INTEGER NOT NULL CHECK(available >= 0),   ｜ available 放尚能預約的件數。非空與非負兩個限制一起排除未知值及超賣後的負餘額。
+5     held INTEGER NOT NULL CHECK(held >= 0),   ｜ held 只計尚未結案的預約量。取消或確認都會扣減此欄，負值會違反約束。
+6     sold INTEGER NOT NULL CHECK(sold >= 0),   ｜ sold 累計已售數量。確認後從 held 轉到此欄，不會騰出總容量。
+7     CHECK (available + held + sold <= 1000000000)   ｜ 跨欄檢查把三者合計限制在十億。只看 available 會錯誤允許已售商品再次佔用容量。
+8 ) STRICT;   ｜ 結束庫存表並要求 STRICT。可無損轉換的輸入仍可被接受，例如能轉成整數的文字。
+9–20　憑證與訂單
+9 CREATE TABLE IF NOT EXISTS receipts(   ｜ 建立收貨憑證表。單據資料和庫存異動一起寫入，讓重送能還原原始請求來比較。
+10     id TEXT PRIMARY KEY,   ｜ 收貨單號全表唯一，不以 SKU 作分區。同一單號換品項也必須比較內容。
+11     sku TEXT NOT NULL REFERENCES stock(sku),   ｜ 將每張收貨單指向已存在的商品。此處沒有設定級聯刪除，外鍵執行必須在連線上啟用。
+12     qty INTEGER NOT NULL CHECK(qty > 0)   ｜ 收貨必須為正數。每行一百萬的上限在 domain.rs 的 Line::check，這一條 SQL 未重複檢查該上限。
+13 ) STRICT;   ｜ 結束憑證結構。收貨時先建立或更新 stock，再寫 receipts，避免引用不存在的品號。
+14 CREATE TABLE IF NOT EXISTS orders(   ｜ 建立訂單表。每張訂單以一列描述，品項陣列包含在序列化的請求內。
+15     id TEXT PRIMARY KEY,   ｜ 訂單主鍵只在 orders 唯一。相同字串可另作收貨單號，解讀流水時需連同 kind 判斷。
+16     request TEXT NOT NULL,   ｜ 保存已按 SKU 排序的 Hold JSON。TEXT NOT NULL 仍可能接收不合法的 JSON，讀回需驗證結構與內容。
+17     expires INTEGER NOT NULL,   ｜ 儲存絕對到期 Unix 秒。重送時讀取原值，不應用本次時間加 ttl 重新計算。
+18     status TEXT NOT NULL CHECK(status IN ('held','confirmed','cancelled','expired'))   ｜ 限制四種小寫狀態名稱，對應 Rust Status。哪些轉移合法由 Order::next 檢查，這個集合本身不保證轉移順序。
+19 ) STRICT;   ｜ 完成訂單表。STRICT 規範儲存型別，無法驗證 request 內的 ttl 是否符合業務限制。
+20 CREATE INDEX IF NOT EXISTS due ON orders(status,expires,id);   ｜ 建立複合索引支援依狀態等值、期限範圍與同秒單號順序選取，與 sweep 的前 50 筆排序相符。
+21–32　流水及索引
+21 CREATE TABLE IF NOT EXISTS ledger(   ｜ 建立流水表。把每個商品的變化量分列記錄，單筆多品項交易可能產生多列。
+22     seq INTEGER PRIMARY KEY,   ｜ 在通常的 rowid 表中 INTEGER PRIMARY KEY 是 rowid 的別名。省略值時由 SQLite 選號，讀者不應假設序號必定連續。
+23     reference TEXT NOT NULL,   ｜ 記錄事件對應的憑證代碼。可代表收貨或訂單，來源類型由下一欄識別，未直接外鍵至某一張單據表。
+24     kind TEXT NOT NULL CHECK(kind IN ('receive','held','confirmed','cancelled','expired')),   ｜ 限制事件名稱。receive、held、confirmed、cancelled、expired 對應五類帳務異動。
+25     sku TEXT NOT NULL REFERENCES stock(sku),   ｜ 每一列只影響一個存在的品號。若有連線未開外鍵，audit.sql 另會查孤立流水。
+26     da INTEGER NOT NULL,   ｜ da 是可用量的帶符號差額。收貨為正、預約為負，確認通常為零。
+27     dh INTEGER NOT NULL,   ｜ dh 是預約量差額。預約時增加，確認、取消或逾期時減少。
+28     ds INTEGER NOT NULL,   ｜ ds 是已售量差額。確認時增加，單純取消不增加。
+29     at INTEGER NOT NULL,   ｜ at 記錄寫鎖取得後採樣的 Unix 秒。同秒可有多筆流水，順序以 seq 為準。
+30     UNIQUE(kind,reference,sku)   ｜ 只允許同事件類別、同單號、同商品出現一次。不同事件類別仍可共用參照，所以也需要狀態機。
+31 ) STRICT;   ｜ 完成 STRICT 流水表。各差額允許帶符號，需由業務與對帳檢查是否匹配憑證。
+32 CREATE INDEX IF NOT EXISTS per_sku ON ledger(sku,seq);   ｜ 以 SKU、序號建索引，方便取單品項的有序流水。全帳回放可直接使用 seq 主鍵。
+33–39　版本與防改寫
+33 PRAGMA user_version=1;   ｜ 記下基礎結構的版本 1。此值可被寫回，因此過版後不能把腳本當成通用啟動指令。
+34 -- 應用識別碼 HBR1。此處僅防誤用，無法阻止有檔案權限者改動結構。   ｜ 這行提醒應用識別碼只能用於辨認檔案格式，持有檔案修改權者仍能變更它。
+35 PRAGMA application_id=0x48425231;   ｜ 把 HBR1 的四個位元組記入資料庫標頭，供 Store::init 連同 user_version 判斷檔案用途。
+36 CREATE TRIGGER ledger_no_update BEFORE UPDATE ON ledger   ｜ 建立逐列 BEFORE UPDATE 觸發器，UPDATE 對每筆符合條件的現有流水先觸發檢查，REPLACE 的隱式刪除另見第 38 行。第 36、38 行都沒有 IF NOT EXISTS。
+37 BEGIN SELECT RAISE(ABORT,'ledger is append-only'); END;   ｜ RAISE(ABORT) 讓當前陳述失敗並撤銷本陳述已做的變更。整筆交易的回滾由上層錯誤傳播處理。
+38 CREATE TRIGGER ledger_no_delete BEFORE DELETE ON ledger   ｜ 刪除既有流水前執行第二個觸發器。要攔下 REPLACE 引起的隱式刪除，還要開啟 recursive_triggers。
+39 BEGIN SELECT RAISE(ABORT,'ledger is append-only'); END;   ｜ 同樣中止刪除陳述並提供錯誤訊息。需要修正的資料應用新事件或受控修復流程處理。
+可用量的上限會跟著其他欄位改變
+輸入一個介於負 1 與十億的十進位整數作為 available。以 1 至 10 位 ASCII 數字表示，負數僅接受 -1，不用正號。三語把正式 schema.sql 載入單一記憶體連線，再嘗試插入品號 A、預約 2、售出 1 的紀錄。只把 CHECK 失敗當成正常拒絕。此題刻意停在 v1，專案的新檔還會在同一交易內遷至 v2。
+建置方式 ｜ sqlite3.connect 取得連線，executescript 可讀入多段 DDL，須留意先前交易的隱式提交。 ｜ database/sql 提供介面，驅動支援程度決定能否一批執行多陳述。 ｜ include_str! 在編譯期嵌入文字，execute_batch 執行多個陳述。正式 db.rs 第 66 行明確建立交易，實驗僅在空記憶體庫執行腳本。
+外鍵狀態 ｜ 每次 connect 後確認 PRAGMA，在交易中切換可能無效。 ｜ sql.DB 是連線池，使用驅動 DSN 指定每條連線的設定或取得專屬 Conn。 ｜ Store::connection 每次打開檔案都設定 foreign_keys 和 recursive_triggers。
+參數綁定 ｜ execute 的單元素參數用單元素 tuple，避免把字串逐字綁定。 ｜ Exec 使用 ? 與獨立引數，由 SQLite 驅動處理型別。 ｜ params! 組合不同型別參數，使用者輸入不應直接拼入 SQL。
+約束失敗 ｜ 用 sqlite3.IntegrityError 區分資料約束與路徑錯誤。 ｜ 檢查 err，必要時用 errors.As 取得 sqlite3.Error 及 ExtendedCode。 ｜ rusqlite::Error 可經 From 轉入領域錯誤，條件更新零列則依規則回 Capacity。
+-1 ｜ reject ｜ 可用量不得為負。
+0 ｜ accept ｜ 可用為零仍可保有預約和售出。
+999999997 ｜ accept ｜ 三欄合計正好十億。
+999999998 ｜ reject ｜ 合計超出上限一件。
+python3 m03/main.py -1
+綁定一個整數時仍須傳參數序列，記得 (n,) 的逗號。
+Python · 可用量的上限會跟著其他欄位改變架構圖
+CLI 參數 → Python 腳本
+Python 腳本 → executescript 建表
+schema.sql（建庫腳本） → executescript 建表
+executescript 建表 → 記憶體庫
+Python 腳本（綁定數值） → db.execute 插入
+db.execute 插入 → 記憶體庫
+db.execute 插入（成功） → Python 腳本 判定結果
+db.execute 插入（約束錯誤） → IntegrityError
+IntegrityError（核對類別） → Python 腳本 判定結果
+Python 腳本 判定結果 → 標準輸出
+Python · 可用量的上限會跟著其他欄位改變流程圖
+插入 A、n、2、1 / db.execute → CHECK 拒絕？
+CHECK 拒絕？（是） → reject
+CHECK 拒絕？（否） → 成功則 accept
+reject → 印出判定
+成功則 accept → 印出判定
+m03/main.py　｜　逐行導讀
+1 from pathlib import Path   ｜ 使用相對於 modules 工作目錄的路徑取得正式 SQL，執行前確認工作位置。
+2 import sqlite3   ｜ 使用標準庫 SQLite 連線，所有資料只存在這次程序的記憶體。
+3 import sys   ｜ 從命令列接收單一受控參數。
+4    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+5 n = int(sys.argv[1])   ｜ 依題目範圍解析第一個十進位整數，未傳參數會失敗。
+6 db = sqlite3.connect(":memory:", isolation_level=None)   ｜ 取消 Python 的隱式交易管理，沒有明示 BEGIN 時每個陳述各自提交。
+7 db.execute("PRAGMA foreign_keys=ON")   ｜ 在任何交易開始前開啟當前連線的外鍵檢查。
+8 db.executescript(Path("../src/schema.sql").read_text(encoding="utf-8"))   ｜ 在全新空庫中套用正式 v1 建表、索引和觸發器腳本。腳本沒有 BEGIN，此處不會自動包成單一交易。
+9 try:   ｜ 只把下方這筆寫入納入預期約束錯誤的處理範圍。
+10     db.execute("INSERT INTO stock VALUES('A',?,2,1)", (n,))   ｜ 綁定可用量，固定預約 2、售出 1。單元素 tuple 需要逗號。
+11 except sqlite3.IntegrityError as err:   ｜ 把完整性失敗與路徑、語法等其他錯誤分開。
+12     if err.sqlite_errorname != "SQLITE_CONSTRAINT_CHECK":   ｜ 此例只接受 CHECK 約束造成的拒絕。
+13         raise   ｜ 若發生其他完整性問題，原樣重新拋出以免誤判。
+14     print("reject")   ｜ 任一欄為負或總量超出十億時走這一路徑。
+15 else:   ｜ 僅在 INSERT 成功時進入。
+16     print("accept")   ｜ 合法行已寫入此記憶體庫。
+17 db.close()   ｜ 實驗結束，不保留任何資料。
+go run -buildvcs=false -mod=readonly ./m03 -1
+若用匿名匯入，程式無法引用 sqlite3.Error。此處需要具名匯入。
+Go · 可用量的上限會跟著其他欄位改變架構圖
+CLI 參數 → Go main
+Go main → db.Exec 建表
+schema.sql（建庫腳本） → db.Exec 建表
+db.Exec 建表 → 記憶體庫
+Go main（綁定數值） → DB.Exec 插入
+DB.Exec 插入 → 記憶體庫
+DB.Exec 插入（成功） → Go main 判定結果
+DB.Exec 插入（約束錯誤） → ExtendedCode
+ExtendedCode（核對類別） → Go main 判定結果
+Go main 判定結果 → 標準輸出
+Go · 可用量的上限會跟著其他欄位改變流程圖
+插入 A、n、2、1 / DB.Exec → CHECK 拒絕？
+CHECK 拒絕？（是） → reject
+CHECK 拒絕？（否） → 成功則 accept
+reject → 印出判定
+成功則 accept → 印出判定
+m03/main.go　｜　逐行導讀
+1 package main   ｜ 把這個子目錄建成獨立的 Go 命令。
+2    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+3 import (   ｜ 匯集資料庫介面、格式化、檔案與解析 API。
+4 	"database/sql"   ｜ 提供連線池與查詢介面，具體 SQLite 功能由下方驅動提供。
+5 	"fmt"   ｜ 使用 Println 將輸出寫到標準輸出，保留末尾換行。
+6 	"os"   ｜ Args 提供輸入，ReadFile 用於載入專案 SQL。
+7 	"strconv"   ｜ 將輸入文字轉成固定寬度的整數。
+8    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+9 	"github.com/mattn/go-sqlite3"   ｜ 以具名匯入取得 sqlite3.Error 並執行驅動註冊，讓 database/sql 找到 sqlite3 名稱。此驅動需要 CGO 和 C 編譯器。
+10 )   ｜ 匯入完成，下方集中處理非預期錯誤。
+11    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+12 func check(err error) {   ｜ 實驗約定環境或資料庫錯誤必須使命令失敗。
+13 	if err != nil {   ｜ nil 表示呼叫成功，其他值都不得當作正常結果。
+14 		panic(err)   ｜ 以非零狀態結束並顯示錯誤，方便定位失敗步驟。
+15 	}   ｜ 若無異常則不進入中止分支。
+16 }   ｜ 返回正在執行的實驗。
+17    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+18 func main() {   ｜ 從單次實驗入口取得受控輸入。
+19 	n, err := strconv.ParseInt(os.Args[1], 10, 64)   ｜ 使用有號十進位 64 位元數值，與 SQLite 整數對齊。
+20 	check(err)   ｜ 防止錯誤輸入被當作零代入。
+21 	db, err := sql.Open("sqlite3", ":memory:?_foreign_keys=on")   ｜ 以驅動選項為新連線開啟外鍵，Open 成功不保證第一個 SQL 一定會成功。
+22 	check(err)   ｜ 檢查 Open 回傳的錯誤，例如驅動尚未註冊。此版 go-sqlite3 延後到取得實體連線時才解析 DSN 選項。若要提早發現錯誤，可用 db.Ping()，否則要檢查首次 Exec 等操作的結果。
+23 	defer db.Close()   ｜ 入口離開時關閉暫存連線池。此例不以 Close 作為交易是否提交的證據。
+24 	db.SetMaxOpenConns(1)   ｜ 記憶體資料庫依連線隔離。這個串行實驗限制同時一條連線，避免切到另一個空庫。
+25 	schema, err := os.ReadFile("../src/schema.sql")   ｜ 執行時讀取正式的 v1 建庫腳本，路徑以 modules 目錄為準。
+26 	check(err)   ｜ 讀檔失敗時不能用空字串當作已完成建庫。
+27 	_, err = db.Exec(string(schema))   ｜ 由 go-sqlite3 執行多個 DDL 陳述，忽略沒有業務意義的異動列數。此處使用 DB.Exec 送出多個陳述，驅動支援此寫法。未用 Tx 包裝建表程序，中途失敗不會整批撤回。
+28 	check(err)   ｜ 確定所需資料表和觸發器已建立，再執行實驗。
+29 	_, err = db.Exec("INSERT INTO stock VALUES('A',?,2,1)", n)   ｜ 固定預約量與售出量，把候選可用量作為參數傳給正式約束。
+30 	if e, ok := err.(sqlite3.Error); ok && e.ExtendedCode == sqlite3.ErrConstraintCheck {   ｜ 只把驅動直接回傳的 CHECK 約束失敗識別為正常拒絕，nil 不會通過型別斷言。
+31 		fmt.Println("reject")   ｜ 約束拒絕該筆資料，印出受控結果。
+32 		return   ｜ 避免拒絕後繼續執行成功分支，defer 仍會執行。
+33 	}   ｜ 其餘情形需繼續辨別成功或意外錯誤。
+34 	check(err)   ｜ 遇到其他錯誤必須中止，不能印成成功。
+35 	fmt.Println("accept")   ｜ 插入成功代表所有 CHECK 均通過。
+36 }   ｜ 離開 main，執行延後安排的 Close 並釋放記憶體庫。
+cargo run --locked --quiet --bin m03 -- -1
+若將所有 Err 都當成拒絕，錯誤表名也可能通過負例。要比對延伸錯誤碼。
+Rust · 可用量的上限會跟著其他欄位改變架構圖
+CLI 參數 → Rust main
+Rust main → db.execute_batch 建表
+schema.sql（建庫腳本） → db.execute_batch 建表
+db.execute_batch 建表 → 記憶體庫
+Rust main（綁定數值） → Connection::execute 插入
+Connection::execute 插入 → 記憶體庫
+Connection::execute 插入（成功） → Rust main 判定結果
+Connection::execute 插入（約束錯誤） → SqliteFailure
+SqliteFailure（核對類別） → Rust main 判定結果
+Rust main 判定結果 → 標準輸出
+Rust · 可用量的上限會跟著其他欄位改變流程圖
+插入 A、n、2、1 / Connection::execute → CHECK 拒絕？
+CHECK 拒絕？（是） → reject
+CHECK 拒絕？（否） → 成功則 accept
+reject → 印出判定
+成功則 accept → 印出判定
+m03/main.rs　｜　逐行導讀
+1 use rusqlite::Connection;   ｜ 沿用 Harbor 的 Rust SQLite 驅動及 bundled 編譯設定。
+2    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+3 fn main() -> Result<(), Box<dyn std::error::Error>> {   ｜ 處理缺漏引數、解析錯誤及 SQL 失敗。問號會把非預期錯誤向外傳播。
+4     let n: i64 = std::env::args().nth(1).ok_or("missing")?.parse()?;   ｜ 取第一個參數並轉為 SQLite 相容的有號 64 位元整數。
+5     let db = Connection::open_in_memory()?;   ｜ 開啟單一記憶體連線，獨立執行正式 SQL，不經 Store 的檔案初始化流程。
+6     db.pragma_update(None, "foreign_keys", true)?;   ｜ 先開外鍵，使參照錯誤能在寫入時被發現。
+7     db.execute_batch(include_str!("../../src/schema.sql"))?;   ｜ 相對此 Rust 檔在編譯期嵌入正式建表腳本，並在執行期套用到空庫。execute_batch 本身不會開始交易。此例沒有外層交易，正式 db.rs 第 66、88、90 行則以單一寫交易包住兩份腳本。
+8     match db.execute("INSERT INTO stock VALUES('A',?,2,1)", [n]) {   ｜ 用參數陣列綁定可用量，逐一判斷執行結果。
+9         Ok(_) => println!("accept"),   ｜ 本例只有一筆插入，成功表示符合三欄限制。
+10         Err(rusqlite::Error::SqliteFailure(e, _))   ｜ 解構 SQLite 的原生錯誤資訊，忽略文字訊息。
+11             if e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_CHECK =>   ｜ 守衛只接受 CHECK 失敗的延伸錯誤碼。
+12         {   ｜ 開始預期拒絕分支，此處不用把正常反例當成程式失敗。
+13             println!("reject")   ｜ 輸出拒絕，供另外兩種語言逐字比對。
+14         }   ｜ 完成受控拒絕的處理。
+15         Err(e) => return Err(e.into()),   ｜ 其他失敗轉成入口需要的錯誤，避免誤報約束拒絕。
+16     }   ｜ 匹配結果為單元型別，兩個預期分支都能繼續。
+17     Ok(())   ｜ 只有成功完成預定判斷和輸出才回傳成功。
+18 }   ｜ 結束入口，相關資源在離開作用域時釋放。
+除錯　出現孤立憑證 ｜ 第 11 行宣告外鍵，但 SQLite 每條連線的外鍵設定可能不同。 ｜ 在開始交易前設定 foreign_keys=ON，並以 PRAGMA foreign_keys 和 foreign_key_check 核對。
+除錯　已有表名卻缺欄位 ｜ 第 2 行的 IF NOT EXISTS 只略過建立，不會補欄。 ｜ 比對 PRAGMA table_info(stock) 與版本，對備份副本進行正式遷移。
+除錯　只檢查 available 就接受超額入庫 ｜ 第 7 行把預約和售出也算入十億件總量。 ｜ 讓三欄分別為 999999998、1、1，再收 1 件應失敗，重送原單仍可讀回。
+除錯　嘗試用 UPDATE 修流水被拒絕 ｜ 第 36–39 行觸發器攔下既有列的改寫與刪除。 ｜ 保留原始證據，在測試副本核對錯誤與回滾。勿以移除觸發器作為正常業務操作。
+除錯　誤以為所有 DDL 都能重跑 ｜ 四張表和兩個明建索引都有 IF NOT EXISTS，兩個觸發器則沒有。第 33 行會寫回版本，接著第 36 行因觸發器名稱重複而失敗。 ｜ 只在可丟棄的記憶體庫執行兩次 schema.sql，第二次可見 trigger ledger_no_update already exists。在無外層交易的 v2 庫誤跑，甚至可能已將版號改成 1。正式重開請用 Store::existing，v1 另走 upgrade。
+把已售件數移到單獨報表，能釋放收貨容量嗎？
+既有規格以累計三欄限制容量，確認不會釋放容量。改規格要同步修改第 7 行、stock.rs 的 UPSERT、對帳及歷史測試。

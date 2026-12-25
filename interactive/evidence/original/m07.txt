@@ -1,0 +1,278 @@
+history|流水回放與完整交易快照|22|同一個序號為何能得到兩個不同的庫存數字？|cargo test --locked --test integrity rows_and_commits|逐筆查詢可見半張訂單，完整提交只到上一個末筆。
+主冊章號 22
+對照 rows_and_commits。先收 A 共 10 件、B 共 5 件，序號分別是 1、2。同一張訂單預約 A 的 3 件與 B 的 1 件，流水為 3、4，確認成交再產生 5、6。已知完整尾端只有 1、2、4、6。若直接呼叫 snapshot(5)，第 20 行得到 end=5，第 27 行會接受 5、拒絕 6，因此 A 已售 3 件，B 仍在預約。若改呼叫 committed(5)，第 66 行選到 4，第 77 行只回放到 4。這份回報保留 requested=5、through=4，兩個品項都仍在預約，已售量皆為 0。
+設 N 為實際套用的流水筆數，K 為其中不同 SKU 數。每頁至多讀 100 筆，最後一頁可能多解碼上限外的事件。若序號有缺口，還可能讀到全在上限外的一頁。各頁都要開連線和定位序號。品號長度有界時，樹狀彙總約需 O(N log(K+1))，輸出另需 O(K)。Rust 端容器與一頁事件占 O(K+100) 空間，未計 SQLite 快取。entry 每次都複製鍵字串，or_insert_with 只省去已存在品號的值建構。多次查歷史會各自從頭重建。
+流水回放與完整交易快照架構圖
+CLI（完整提交） → committed
+committed（找邊界） → commit_ends
+CLI（逐筆） → snapshot
+committed（用through回放） → snapshot
+snapshot（每頁至多100） → events 分頁
+events 分頁 → ledger
+snapshot（依SKU累加） → BTreeMap
+BTreeMap（完整回報） → Report
+流水回放與完整交易快照流程圖
+要求非負序號（完整提交） → 找出 through 與基準
+找出 through 與基準 → 正值且早於基準？
+正值且早於基準？（是） → UnknownBoundary
+正值且早於基準？（否） → 固定回放上限 end
+要求非負序號（逐筆） → 固定回放上限 end
+固定回放上限 end → cursor 小於 end？
+cursor 小於 end？（是） → 取下一頁
+cursor 小於 end？（否） → 按 SKU 輸出
+取下一頁 → 空頁？
+空頁？（是） → Internal
+空頁？（否） → 本頁還有事件？
+本頁還有事件？（否） → cursor 小於 end？
+本頁還有事件？（是） → 序號超出 end？
+序號超出 end？（是） → 按 SKU 輸出
+序號超出 end？（否） → 推進游標並檢查三欄加總
+推進游標並檢查三欄加總（成功） → 本頁還有事件？
+推進游標並檢查三欄加總（溢位或負數） → Internal
+../src/history.rs　｜　逐行導讀
+1–13　辨認逐筆回放的輸入、游標與排序容器
+1 //! 從流水重建某個序號以前（含）的庫存，供事故排查使用。   ｜ //! 是模組內部文件註解，指出用途為排查歷史狀況。指定序號本身也會納入回放。
+2 use crate::{   ｜ 以 crate 為起點匯入專案內的名稱，下一行起依來源分組。
+3     Store,   ｜ 使用 crate 根重新匯出的 Store，在本模組為同一個型別增加歷史查詢方法。
+4     domain::{Error, Inventory, Result},   ｜ 借用領域層的 Error 與 Result<T> 表達失敗，庫存回放則沿用與即時查詢相同的 Inventory 結構。
+5 };   ｜ 結束專案內匯入。下面另從標準函式庫取出用來依品號彙總的容器。
+6 use std::collections::BTreeMap;   ｜ BTreeMap 會依鍵的 Ord 順序迭代，最後能直接依 SKU 排列輸出。
+7 impl Store {   ｜ 第一個 impl Store 定義逐筆流水回放，後面另有一組方法處理完整交易。
+8     pub fn snapshot(&self, through: i64) -> Result<Vec<Inventory>> {   ｜ snapshot 共享借用 Store，through 為包含在內的上限。成功時回傳擁有各品項資料的 Vec<Inventory>。
+9         if through < 0 {   ｜ 先拒絕負數。0 代表任何正序號流水發生以前的狀態，屬於合法請求。
+10             return Err(Error::Invalid);   ｜ 以 Error::Invalid 在開連線前返回，讓呼叫端區分輸入錯誤與資料庫故障。
+11         }   ｜ 通過範圍檢查後才分配回放需要的區域狀態。
+12         let mut cursor = 0;   ｜ 可變游標代表最後處理過的序號。從 0 起步，透過後面的比較和 events 呼叫可推導它是 i64。
+13         let mut stock = BTreeMap::new();   ｜ 建立空表，編譯器從第 31 行推導型別為 BTreeMap<String, Inventory>。表中只會出現已回放過的品號。
+14–29　固定首次讀到的尾端，處理分頁、空頁與頁內越界
+14         // ledger 僅追加。在第一個讀取快照固定上限，避免追趕持續寫入的新事件。   ｜ 註解點出演算法前提，較早的列固定不變，正常寫入只在尾端追加。這讓多次查詢能沿用第一次讀到的上限。
+15         let high: i64 =   ｜ 宣告不可變的 high，明定為 i64，右側完整查詢在第 19 行才結束。
+16             self.connect()?   ｜ 用短期連線讀取最大序號，? 在開啟失敗時傳出錯誤。後續每一頁會自行取得連線。
+17                 .query_row("SELECT COALESCE(MAX(seq),0) FROM ledger", [], |row| {   ｜ MAX(seq) 計算當時可見的最大序號，空表以 COALESCE 轉為 0。聚合查詢沒有外部參數。
+18                     row.get(0)   ｜ 從第 0 欄取出 i64，row.get 直接回傳列解碼所需的 rusqlite::Result。
+19                 })?;   ｜ 完成 query_row 並由 ? 取出最大序號。臨時連線可隨此敘述結束釋放，不會維持跨頁讀交易。
+20         let end = through.min(high);   ｜ min 取請求上限與當時最大序號中較小者。即使之後又有寫入，end 在本次回放中也不改變。
+21         while cursor < end {   ｜ 只要尚未處理到 end 就再取一頁。若 end 為 0，會略過整個迴圈回傳空清單。
+22             let page = self.events(cursor)?;   ｜ events 排除已處理的 cursor，按序號升冪最多回傳 100 筆。它只收到下限，這一頁仍可能超過 end。
+23             if page.is_empty() {   ｜ 已知後面應有流水，若查到空頁就無法推進 cursor。這與序號中間有缺口但能取到更大的列不同。
+24                 return Err(Error::Internal);   ｜ 回傳 Internal，避免在原地重試或把漏掉資料的結果當作成功。
+25             }   ｜ 有至少一筆資料才會開始逐列套用變動。
+26             for e in page {   ｜ for 取得頁面向量的所有權，依序產生擁有字串與數值的 Movement，後面可以移出 e.sku。
+27                 if e.seq > end {   ｜ 只有嚴格大於 end 才要停止，因此序號剛好等於請求上限的那一列仍會計入。
+28                     return Ok(stock.into_values().collect());   ｜ 當頁已超出上限時直接返回。into_values 消耗整張表，依鍵序移出 Inventory，collect 推導成 Vec<Inventory>。
+29                 }   ｜ 未超界的事件才會進入以下更新流程，越界列沒有改動任何品項。
+30–41　透過 entry 管理鍵值所有權，分別借用三個計數欄位
+30                 cursor = e.seq;   ｜ 以實際讀到的序號更新游標，下一頁從它之後開始，無須假設流水序號恰好連續。
+31                 let item = stock.entry(e.sku.clone()).or_insert_with(|| Inventory {   ｜ entry 取得品號對應的項目。複製一份 String 作鍵，只有缺鍵才執行 or_insert_with 閉包，item 的型別為 &mut Inventory。
+32                     sku: e.sku,   ｜ 新品項直接接收 e.sku 原有的 String。閉包只需捕捉這個欄位，後面仍可讀取 e 的三個 i64 欄位。
+33                     available: 0,   ｜ 首次見到該 SKU 時可用量從 0 起算，這筆收貨的增量稍後才加上去。
+34                     held: 0,   ｜ 預約量也從 0 起算。若第一筆就嘗試扣減預約量，下方的非負檢查會拒絕。
+35                     sold: 0,   ｜ 累計售出量的初值為 0，之後按每筆流水的 sold 差額逐步更新。
+36                 });   ｜ 完成建立預設值的閉包。既有鍵會沿用先前的庫存，兩條路徑都回傳可變參照供原地更新。
+37                 for (value, delta) in [   ｜ 將三組參照與差額放進陣列逐一解構，迭代中的 value 是 &mut i64，delta 是 i64。
+38                     (&mut item.available, e.available),   ｜ 借用可用量欄位並配對其增減數。收貨為正，預約則會減少這個值。
+39                     (&mut item.held, e.held),   ｜ 同時借用另一個互不重疊的欄位 held。Rust 能辨識結構欄位彼此獨立，允許這些可變借用共存。
+40                     (&mut item.sold, e.sold),   ｜ 第三組更新已售數，確認訂單才會把對應數量加到這一欄。
+41                 ] {   ｜ 陣列的長度固定為 3。按值迭代會將每組的可變參照移給當輪的 value。
+42–51　檢查加法與非負條件，依鍵順序移出庫存
+42                     *value = value   ｜ 左側 *value 指向原來的庫存欄位，右側先計算並驗證新值，通過後才覆寫該欄。
+43                         .checked_add(delta)   ｜ 自動解參照取得 i64 並呼叫 checked_add。超出上下界會得到 None，避免依賴建置模式的溢位行為。
+44                         .filter(|n| *n >= 0)   ｜ Option::filter 的判斷閉包收到 &i64，所以用 *n 取值。保留 0 和正數，負數一律轉成 None。
+45                         .ok_or(Error::Internal)?;   ｜ ok_or 將溢位和負庫存統一轉成 Internal。? 失敗時退出整個 snapshot，區域表會被捨棄，沒有資料庫寫入。
+46                 }   ｜ 三個欄位都通過檢查後，這筆事件對該品號的變化才算處理完畢。
+47             }   ｜ 本頁所有事件處理完成後，頁面迭代器會釋放，只有累計結果和游標要帶到下一頁。
+48         }   ｜ 回到 while 判斷。若最後一筆剛好在 end，便不再發出下一次分頁查詢。
+49         Ok(stock.into_values().collect())   ｜ 正常跑完也用 into_values 依 SKU 排序輸出，與第 28 行的頁中提早返回有相同回傳型別和順序。
+50     }   ｜ 結束逐筆回放。只要上限落在多列交易中間，結果就可能只含其中一部分異動。
+51 }   ｜ 第一個 impl 到此結束，接著定義能同時帶出請求上限與實際提交位置的回報型別。
+52–61　用 Report 區分原始請求和實際採用的提交序號
+52    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+53 #[derive(serde::Serialize, Debug)]   ｜ 衍生 serde::Serialize 讓命令列能輸出 JSON，Debug 則提供除錯格式。這裡沒有衍生反序列化能力。
+54 pub struct Report {   ｜ 公開 Report 結構，lib.rs 會把它重新匯出，外部呼叫端能直接讀取以下欄位。
+55     pub requested: i64,   ｜ requested 保留使用者原本指定的 i64 上限，即使它比所有已知序號都大也不改寫。
+56     pub through: i64,   ｜ through 是實際採用的完整提交尾端，可能比 requested 小，也可能是 0。
+57     pub stock: Vec<Inventory>,   ｜ stock 擁有依該完整邊界重建的庫存向量，結果可以在 Store 或連線釋放後繼續使用。
+58 }   ｜ 結束回報結構，三個欄位一起說明使用者要求的位置、實際位置和該處的庫存。
+59 impl Store {   ｜ 第二個固有實作為 Store 增加 committed 方法，可直接重用前半部的 snapshot。
+60     /// 找出不大於要求序號的最後一個完整提交。v1 歷史無法精確分組。   ｜ 文件說明要往前找完整提交尾端。舊 v1 只有升級當刻的完整狀態可信，無法還原每筆交易分組。
+61     pub fn committed(&self, requested: i64) -> Result<Report> {   ｜ committed 借用 Store，接收 i64 上限，回傳 Result<Report>，供呼叫端看出實際回放到哪裡。
+62–73　一次查出可用提交尾端和舊版基準，拒絕無法確定的區間
+62         if requested < 0 {   ｜ 負數一定是非法請求，無須先查有無舊版基準。
+63             return Err(Error::Invalid);   ｜ 回 Invalid。若上限有效但位於無法判定的舊歷史，則由第 72 行回報另一類錯誤。
+64         }   ｜ 非負請求都會繼續讀取提交邊界，包括表示初始狀態的 0。
+65         let (through, base): (i64, i64) = self.connect()?.query_row(   ｜ 開一條臨時連線，以單次查詢取得兩個 i64，並用元組模式分別綁為 through 與 base。
+66             "SELECT COALESCE((SELECT MAX(seq) FROM commit_ends WHERE seq<=?),0),   ｜ 第一個子查詢只看不超過請求的提交尾端，取其中最大的 seq，若沒有符合的列就用 0。
+67                     COALESCE((SELECT seq FROM commit_ends WHERE baseline=1),0)",   ｜ 同一個 SELECT 也查 baseline=1 的升級基準，沒有時以 0 表示。v2.sql 的部分唯一索引保證最多一筆基準。
+68             [requested],   ｜ 單元素陣列將 requested 綁到第一個子查詢的佔位符，第二個子查詢獨立尋找基準。
+69             |r| Ok((r.get(0)?, r.get(1)?)),   ｜ 閉包按第 0、1 欄組成元組，任何一欄解碼失敗都會從閉包回傳 rusqlite 錯誤。
+70         )?;   ｜ 完成查詢，外層 ? 成功才解構兩個數值。這次讀取與之後的 snapshot 分屬不同連線。
+71         if requested > 0 && requested < base {   ｜ 若請求為正且嚴格小於舊版基準，SQL 算出的 0 無法代表最後一個真實提交。0 本身和基準值本身都合法。
+72             return Err(Error::UnknownBoundary);   ｜ 回傳 UnknownBoundary，明示舊流水缺乏當時的提交分組資料，避免交付一份看似可信的空庫存。
+73         }   ｜ 避開未知區間後，through 才可作為可靠的回放上限。
+74–80　把完整邊界交回 snapshot，組成可序列化的結果
+74         Ok(Report {   ｜ 開始組裝成功回報，第三個欄位仍須等待實際回放成功。
+75             requested,   ｜ 欄位簡寫保留原始 requested，使用者可以把它與下一欄比較。
+76             through,   ｜ 將查得的 through 寫入同名欄位。它只會落在已知提交尾端或初始位置 0。
+77             stock: self.snapshot(through)?,   ｜ 以 through 呼叫 snapshot，取回完整狀態。讀取錯誤或差額異常都會透過 ? 終止 Report 的建立。
+78         })   ｜ 三欄齊備後將 Report 包進 Ok，作為整個方法的尾端值。
+79     }   ｜ committed 到此完成，用同一份回報同時呈現提交位置和庫存內容。
+80 }   ｜ 結束第二組 Store 方法。呼叫端可依排查目的選擇逐列回放或只看完整提交。
+雙品項交易的逐筆回放與完整提交
+唯一參數是 0 至 9 的一位 ASCII 數字，代表要查到的流水序號，包含該筆。依序收 A、收 B、一起預約 A 的 3 件與 B 的 1 件、一起確認，形成四次交易六筆流水。三欄輸出依次為完整提交尾端、逐筆回放的預約總數、完整提交的預約總數。Python 和 Go 只保存每批預約量差額，假設序號從 1 連續增加、沒有舊版基準。Rust 在新暫存檔用正式 API 建立交易，再呼叫 snapshot 與 committed 並對品項加總。
+依品號輸出 ｜ dict 保留插入順序。若先看到 B 再看到 A，需用 sorted(stock) 取得依鍵排序的結果。 ｜ map[string]Inventory 的遍歷順序無保證。可用 slices.Sorted(maps.Keys(stock)) 收集排序後的鍵，再依序取值。 ｜ BTreeMap<String, Inventory> 每次更新維持鍵序，兩條返回路徑都能直接 into_values().collect()，以更新時的樹操作換取穩定順序。
+首次遇到品號 ｜ dict.setdefault(sku, Inventory(...)) 會先求值預設物件，即使已存在也付出建構成本。可用 if sku not in stock 延後建立。 ｜ 從 map[string]Inventory 取出的是值複本。先修改區域變數，再賦回 map，或使用指標值並自行處理 nil。 ｜ entry(...).or_insert_with(...) 對缺鍵才建 Inventory，且回傳 &mut Inventory 供原地修改。作為 entry 參數的 e.sku.clone() 仍會每列執行。
+檢查有號加法 ｜ Python int 可擴充精度，若要對齊本模組，應自行檢查 0 <= total <= 2**63 - 1。 ｜ int64 執行期有號溢位不會自動拋出例外。要模擬 checked_add，須先按差額正負檢查上下界，再驗證結果非負。 ｜ checked_add 回 Option<i64>，filter 再排除負數，ok_or 把兩者的失敗交給同一個 Error::Internal。
+找到不大於請求的最大尾端 ｜ 對已排序的整數清單用 bisect_right(ends, requested)，索引大於 0 才能取前一項，否則負索引可能錯取最後一項。 ｜ sort.Search 尋找第一個 ends[i] > requested 的位置。有前一項時取它，沒有時選 0，還要另查舊版基準。 ｜ 第 66 至 67 行交給 SQLite 用 MAX、<= 與 COALESCE 同時取界線和基準，免將所有提交序號載入 Rust 記憶體。
+逐頁維持同一個上限 ｜ 每頁重新呼叫 sqlite3 的查詢時，可先保存 high 並在迴圈檢查。若允許改寫舊列，應另設一致讀交易。 ｜ 使用 *sql.DB 多次 Query 可能跨連線。要讓多次查詢共用交易快照，可使用支援相應隔離語意的 *sql.Tx，並妥善關閉 Rows。 ｜ 每頁開新連線，首次查得 high，固定 end = through.min(high)。例如 through 為 5、high 為 6，逐筆回放只到 5。這依賴既有列不變且只向後追加的約定，無法抵抗外部替換整個檔案。
+0 ｜ 0 0 0 ｜ 尚無任何流水，兩種回放的預約總數都為零。
+2 ｜ 2 0 0 ｜ 兩次收貨各自提交，尚未預約。
+3 ｜ 2 3 0 ｜ 只看到預約 A 的第一筆。完整交易須等到 4，此時只能回到 2。
+4 ｜ 4 4 4 ｜ 兩筆預約都已納入，總數為 3 加 1，兩種查法相同。
+5 ｜ 4 1 4 ｜ 逐筆回放只扣掉 A 的 3 件預約。完整提交仍停在 4，兩個品項共預約 4 件。
+6 ｜ 6 0 0 ｜ 確認交易的兩筆都已計入，兩種回放都沒有待處理的預約。
+9 ｜ 6 0 0 ｜ 請求超過流水尾端，最大的已知提交點仍是 6。
+python3 m07/main.py 0
+若用 bisect_left 再減一，剛好要求 4 時會跳過 4。保留 0 作起點，用 bisect_right 找嚴格大於要求值的位置。
+Python · 雙品項交易的逐筆回放與完整提交架構圖
+CLI 參數 → Python 腳本
+Python 腳本（使用） → bisect_right
+bisect_right（資料） → 分批差額與尾端串列
+bisect_right（處理結果） → Python 腳本 · 彙整逐筆與完整預約數
+Python 腳本 · 彙整逐筆與完整預約數（列印） → 標準輸出
+Python · 雙品項交易的逐筆回放與完整提交流程圖
+指定回放上限 / bisect_right → 上限正好是完整邊界？
+上限正好是完整邊界？（是） → 沿用指定上限
+上限正好是完整邊界？（否） → 取前一個完整邊界
+沿用指定上限 → 比較兩種預約總數
+取前一個完整邊界 → 比較兩種預約總數
+m07/main.py　｜　逐行導讀
+1 from bisect import bisect_right   ｜ bisect_right 在有序序列中找右側插入點，方便保留小於或等於請求的最後一個完整提交位置。
+2 import sys   ｜ 透過 sys.argv 讀取要回放的序號，後面的資料全在記憶體中建立。
+3    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+4 if len(sys.argv) != 2 or len(sys.argv[1]) != 1 or sys.argv[1] not in "0123456789":   ｜ 先檢查引數數量和字元長度，再確認字元是 0 至 9 之一。or 短路可避免缺少參數時索引越界。
+5     raise SystemExit("expected one digit 0..9")   ｜ 格式不合法就讓 SystemExit 帶著用法訊息結束程式。
+6 requested = int(sys.argv[1])   ｜ 將唯一的一位數字轉成 int。0 對應起始狀態，7 至 9 可測試超過流水尾端的請求。
+7 batches = ((0,), (0,), (3, 1), (-3, -1))   ｜ 外層元組依序代表四次提交，內層記預約量的增減。兩次收貨各記一筆 0，預約增加 3 和 1，成交扣回 3 和 1。
+8 ends = [0]   ｜ 列出完整提交的尾端，以 0 為起始位置，讓請求 0 也能找到合法的前一項。
+9 deltas = []   ｜ 用空串列保存逐筆差額，之後可用前綴切片模擬任意一筆的截止點。
+10 for batch in batches:   ｜ 每輪取出一整次提交的多筆差額，交易之間的分組由 batches 保留。
+11     deltas.extend(batch)   ｜ extend 將批次內的整數逐一加入 deltas。若用 append，會把整個元組當成一項。
+12     ends.append(len(deltas))   ｜ 每批只記一次累計長度。由於序號從 1 連續增加，四批完成後 ends 為 [0, 1, 2, 4, 6]。
+13    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+14 index = bisect_right(ends, requested)   ｜ 找到第一個大於 requested 的位置。若沒有更大的值，就回傳 len(ends)。
+15 through = ends[index - 1]   ｜ 取該位置前一項，得到不大於請求的最大完整尾端。請求 5 時為 4，請求 4 時也保留 4。
+16 raw = sum(deltas[:requested])   ｜ [:requested] 取前 requested 項，剛好包含對應序號。上限超過長度時 Python 自動截到串列末端。
+17 committed = sum(deltas[:through])   ｜ 以完整尾端取另一段前綴並加總，排除只出現一部分的交易。例如請求 5 時只累計前 4 筆。
+18 print(through, raw, committed)   ｜ 依序印出完整尾端、逐筆回放的預約總數、完整提交的預約總數。請求 5 時三欄為 4、1、4。
+go run -buildvcs=false -mod=readonly ./m07 0
+Go 的切片上界可能超過容量而 panic，也可能超過長度讀到額外元素。用 min 先限制到實際流水長度。
+Go · 雙品項交易的逐筆回放與完整提交架構圖
+CLI 參數 → Go main
+Go main（使用） → sort.Search
+sort.Search（資料） → 分批差額與尾端切片
+sort.Search（處理結果） → Go main · 彙整逐筆與完整預約數
+Go main · 彙整逐筆與完整預約數（列印） → 標準輸出
+Go · 雙品項交易的逐筆回放與完整提交流程圖
+指定回放上限 / sort.Search → 上限正好是完整邊界？
+上限正好是完整邊界？（是） → 沿用指定上限
+上限正好是完整邊界？（否） → 取前一個完整邊界
+沿用指定上限 → 比較兩種預約總數
+取前一個完整邊界 → 比較兩種預約總數
+m07/main.go　｜　逐行導讀
+1 package main   ｜ 宣告可執行套件，讓 go run 能從 main 進入本實驗。
+2    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+3 import (   ｜ 以群組形式引入四個標準庫套件，示範只保存預約差額的記憶體模型。
+4 	"fmt"   ｜ fmt 提供最後一行三欄數字的格式化輸出。
+5 	"os"   ｜ os 提供命令列引數切片 Args。
+6 	"sort"   ｜ sort.Search 可對已排序的尾端切片做二分搜尋。
+7 	"strconv"   ｜ strconv.Atoi 將命令列文字解析成 int，便於作為切片上界。
+8 )   ｜ 匯入完成，下面先定義一個可重複使用的總和函式。
+9    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+10 func sum(deltas []int) int {   ｜ sum 接收 []int，按值傳遞切片描述資訊，底層陣列由呼叫端與函式共用。
+11 	total := 0   ｜ 從 0 開始，因此空前綴也有正確的總和。
+12 	for _, delta := range deltas {   ｜ range 順序取出各筆差額，以 _ 忽略索引，delta 是當前 int 值的複本。
+13 		total += delta   ｜ 正數代表增加預約，負數代表成交後解除預約，占用量隨每列異動調整。
+14 	}   ｜ 走完呼叫端選取的那段切片，未觸及其餘事件。
+15 	return total   ｜ 回傳該前綴所有品項的預約總和，呼叫端可比較兩種上限。
+16 }   ｜ sum 只讀取切片，下一次呼叫仍可從同一份原始資料選取另一段前綴。
+17    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+18 func main() {   ｜ main 建立固定四次提交，接受一個可變的截止序號。
+19 	if len(os.Args) != 2 || len(os.Args[1]) != 1 {   ｜ 檢查恰有一個引數且長度為一個位元組。|| 短路確保先驗證數量才取 os.Args[1]。
+20 		panic("expected one digit 0..9")   ｜ 長度不合時明確報錯，防止多位數、負數或多個引數混入受控範圍。
+21 	}   ｜ 參數外形符合要求，接著仍須確認它能被解析成數字。
+22 	requested, err := strconv.Atoi(os.Args[1])   ｜ Atoi 同時回傳 int 和 error，成功時單一位元組的輸入只能為 0 至 9。
+23 	if err != nil {   ｜ 檢查解析錯誤，避免把解析失敗時的零值當成合法的開始位置。
+24 		panic(err)   ｜ 將非數字等錯誤回報給執行者，停止後續回放。
+25 	}   ｜ 完成輸入處理，requested 已能安全用於非負切片索引。
+26 	batches := [][]int{{0}, {0}, {3, 1}, {-3, -1}}   ｜ 二維切片把每次提交獨立分組。兩次收貨都不改預約量，之後兩個品項一起預約、一起成交。
+27 	ends := []int{0}   ｜ 用 0 表示首筆流水以前的狀態，確保所有合法請求都有可選的完整位置。
+28 	var deltas []int   ｜ 宣告初值為 nil 的 []int，其長度為零，仍可直接交給 append。
+29 	for _, batch := range batches {   ｜ 逐次取出完整交易所含的差額切片，batch 會依序有 1、1、2、2 個數值。
+30 		deltas = append(deltas, batch...)   ｜ batch... 展開各個元素加入同一條流水，重新賦值以保留更新後的切片長度和可能改變的底層陣列。
+31 		ends = append(ends, len(deltas))   ｜ 每次整批追加後才記錄尾端。此處序號連續，故能用目前流水筆數代表最新序號。
+32 	}   ｜ 建置後的 ends 依序為 0、1、2、4、6。中間的 3 和 5 沒有各自獨立提交。
+33 	index := sort.Search(len(ends), func(i int) bool { return ends[i] > requested })   ｜ sort.Search 找第一個尾端大於請求的索引，條件從 false 單向變成 true。若全是 false，結果為 len(ends)。
+34 	through := ends[index-1]   ｜ 往前取一格就是最後一個不大於 requested 的尾端。由於 ends[0] 為 0，index 至少為 1。
+35 	raw := sum(deltas[:min(requested, len(deltas))])   ｜ min 將切片上界限制在實際長度內。Go 重新切片時可能允許讀到容量範圍內的額外元素，也可能因超過容量而 panic。
+36 	committed := sum(deltas[:through])   ｜ through 是從合法尾端清單取得的值，可直接用作完整提交的切片上界。
+37 	fmt.Println(through, raw, committed)   ｜ Println 以空格分隔尾端與兩個總數。輸入 3 得 2、3、0。已提交的預約只回放第一筆，差異來自指定的截斷位置，資料庫並未讀取未提交資料。
+38 }   ｜ main 正常返回，結束這次獨立回放。
+cargo run --locked --quiet --bin m07 -- 0
+report.through 可能小於 requested。逐列比較用原請求呼叫 snapshot，完整結果直接讀 report.stock，才能在輸入 3 或 5 時觀察差異。
+Rust · 雙品項交易的逐筆回放與完整提交架構圖
+CLI 參數 → Rust main
+Rust main（呼叫） → snapshot、committed
+流水與提交邊界（資料） → snapshot、committed
+snapshot、committed（快照與報表） → Rust main · 彙整逐筆與完整預約數
+Rust main · 彙整逐筆與完整預約數（列印） → 標準輸出
+harbor 函式庫（提供） → snapshot、committed
+Rust · 雙品項交易的逐筆回放與完整提交流程圖
+指定回放上限 / snapshot、committed → 上限正好是完整邊界？
+上限正好是完整邊界？（是） → 沿用指定上限
+上限正好是完整邊界？（否） → 取前一個完整邊界
+沿用指定上限 → 比較兩種預約總數
+取前一個完整邊界 → 比較兩種預約總數
+m07/main.rs　｜　逐行導讀
+1 use harbor::{   ｜ 從正式 harbor 套件載入範例需要的資料庫與業務型別。
+2     Store,   ｜ Store 提供建立流水和回放歷史的所有方法，實驗無須自行寫 SQL。
+3     domain::{Action, Hold, Inventory, Line},   ｜ Action 表示訂單操作，Hold 和 Line 建立請求，Inventory 用來標示回放結果的元素型別。
+4 };   ｜ 結束群組匯入，下一個函式會為不同品號建立 Line。
+5 fn line(sku: &str, qty: i64) -> Line {   ｜ line 借用品號並按值取得件數，回傳擁有品號字串的 Line。
+6     Line {   ｜ 組裝結構常值，讓收貨與預約共用同一個建構方式。
+7         sku: sku.into(),   ｜ 將借來的 &str 轉為 String，產生的 Line 可脫離原字串的借用生命期。
+8         qty,   ｜ 同名欄位簡寫把 i64 參數存入 qty。
+9     }   ｜ 完成 Line 的尾端運算式，沒有分號，因此整個結構成為回傳值。
+10 }   ｜ line 結束時將品項所有權交給呼叫端，後面可借用它或移入向量。
+11 fn held(stock: &[Inventory]) -> i64 {   ｜ held 接受 &[Inventory] 切片，兩種回放取得的向量都能借給這個函式，無須複製品項。
+12     stock.iter().map(|row| row.held).sum()   ｜ iter 借用每列，map 取出可複製的 i64 預約量，sum 依函式回傳型別加總為 i64。空切片得到 0。
+13 }   ｜ 結束總和函式，原來的向量仍屬於呼叫端。
+14 fn main() -> Result<(), Box<dyn std::error::Error>> {   ｜ main 允許透過 ? 傳遞字串解析、暫存目錄和正式 API 的不同錯誤，成功時回傳 ()。
+15     let mut args = std::env::args().skip(1);   ｜ 跳過程式名稱，後續以可變迭代器依次消耗命令列參數。
+16     let token = args.next().ok_or("expected one digit 0..9")?;   ｜ 取得唯一序號字串。若沒有傳入，ok_or 將 None 轉成使用方式錯誤，? 提早離開。
+17     if args.next().is_some() || token.len() != 1 {   ｜ 確認不存在第二個參數，且 token 只有一個位元組，限制本次實驗的輸入文法。
+18         return Err("expected one digit 0..9".into());   ｜ 格式不符就回 Err，避免在不合法請求下建立實驗資料。
+19     }   ｜ 通過外形檢查後還要確認該位元組代表數字。
+20     let requested: i64 = token.parse()?;   ｜ parse 由左側註記推導出 i64，非數字會產生解析錯誤。合法的 0 至 9 可直接傳給回放方法。
+21     let dir = tempfile::tempdir()?;   ｜ 建立專用暫存目錄。保留 dir 直到兩次讀取結束，確保同一個檔案在整個實驗中可用。
+22     let db = Store::with_clock(dir.path().join("demo.db"), || 100)?;   ｜ 在暫存目錄內新建資料庫，以固定第 100 秒作為時鐘，避免訂單在兩步操作間到期。
+23     db.receive("a", &line("A", 10))?;   ｜ 收 A 共 10 件，這次獨立提交的流水序號為 1，預約量仍是 0。
+24     db.receive("b", &line("B", 5))?;   ｜ 收 B 共 5 件，再獨立提交一筆序號 2 的流水，兩個品項都有足夠庫存。
+25     db.hold(Hold {   ｜ 用一次 hold 包含接下來的兩個品項，讓它們共用同一個寫交易。
+26         id: "o".into(),   ｜ 訂單編號為 o，稍後 change 用同一個編號找到這張訂單。
+27         ttl: 60,   ｜ 有效期為 60 秒，配合固定時鐘算出截止時間為第 160 秒。
+28         lines: vec![line("A", 3), line("B", 1)],   ｜ 向量內依序預約 A 的 3 件和 B 的 1 件，預計產生兩筆流水。
+29     })?;   ｜ 完成 hold 呼叫並檢查結果。兩筆流水的序號為 3 和 4，唯一新增的提交邊界是 4。
+30     db.change("o", Action::Confirm)?;   ｜ 確認訂單會在同一交易中扣掉兩筆預約並轉成已售，流水為 5 和 6，新提交邊界只有 6。
+31     let raw = db.snapshot(requested)?;   ｜ 直接把原始 requested 交給 snapshot，逐筆回放可以停在序號 3 或 5，得到交易中途的狀態。
+32     let report = db.committed(requested)?;   ｜ 用相同請求呼叫 committed，取得含實際尾端與完整庫存的 Report。兩次查詢使用同一份固定資料。
+33     println!("{} {} {}", report.through, held(&raw), held(&report.stock));   ｜ 輸出完整尾端，再分別借用兩個向量計算預約總數。若 requested 為 5，逐筆結果剩 1 件，完整邊界 4 卻仍有 4 件。
+34     Ok(())   ｜ 兩次查詢與輸出都順利完成後回傳 Ok(())。
+35 }   ｜ main 離開時釋放回報、向量與 Store，最後由 dir 的 Drop 清理暫存資料。
+除錯　查到只處理一半的雙品項訂單 ｜ 第 27 行按事件序號截斷，不知道同一次交易有幾列。落在第 3 筆就可能只有 A 已預約。 ｜ 需要一致的交易結果時改用 committed。對照 rows_and_commits，snapshot(3) 的 A 已預約 3 件，committed(3) 的 through 是 2，A 尚未預約。
+除錯　請求 76 卻回放了第一頁全部 100 筆 ｜ 第 21 行只在取下一頁前檢查 cursor，第 22 行的 events 沒有上限參數。只看 while 會漏掉頁內截斷。 ｜ 保留第 27 行的嚴格大於判斷。用 snapshot_and_audit 的 105 筆收貨各 2 件，請求 76、102、200 應依序得到 152、204、210 件。
+除錯　把升級前的未知區間顯示成空庫存 ｜ 第 66 行的 COALESCE 可能在舊版基準之前回 0。只讀第一欄便無法判定 v1 中間曾有幾次完整提交。 ｜ 保留第 67、71 至 72 行。explicit_upgrade_preserves_old_head 的基準為 2，請求 0 得空表、1 得 UnknownBoundary、2 得兩個品號。
+除錯　以為換成 HashMap 直接取值也會依品號排列 ｜ 第 6 行 BTreeMap 的鍵序保證同時影響第 28 和 49 行。HashMap 的迭代順序沒有同樣保證。 ｜ 保留 BTreeMap 或在回傳前排序。先收 B 再收 A，再收 C，分別查上限 2、3，結果都應以 A、B 起頭。
+除錯　回放負庫存卻沒有報溢位 ｜ i64 的 2 加 -3 會合法算出 -1，checked_add 只驗證數字可表示，不能保證庫存非負。 ｜ 保留第 44 行的 filter。在獨立數值測試比較 2 加 -3、i64::MAX 加 1、2 加 -2，完整檢查應依序得到 None、None、Some(0)。
+除錯　移除 e.sku.clone() 後無法編譯 ｜ 第 31 行 entry 要取得鍵的所有權，第 32 行還要把同一個 String 移進新 Inventory。String 沒有 Copy。 ｜ 保留一份鍵的複本。若重複品號很多且複製成本可觀，可比較先用 get_mut 借查、缺鍵再建立兩份字串的寫法，量測新增和命中各自的成本。
+一批清理在同一交易內新增序號 7 至 10，前一個提交尾端是 6。若 requested 是 9，應回放到哪裡？若同時又追加到 11，原請求會改變嗎？
+第 66 行選不大於 9 的最大完整尾端 6，追加的 10 和 11 都不會入選。requested 仍為 9，through 為 6。可用 sweep_is_one_transaction 核對 9 與 10 分別落在清理前、後的狀態。

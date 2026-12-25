@@ -1,0 +1,211 @@
+v2|舊庫遷移與基準保護|42|只有末筆已知完整時，如何保留可驗證的歷史？|cargo test --locked --test integrity explicit_upgrade_preserves_old_head|升級後舊末筆為 2，舊序號 1 無法查完整提交，重跑升級不改邊界。
+主冊章號 42
+既有 v1 庫有兩筆收貨。第 6–8 行只寫入 (2,1)。要求 committed(1) 應回 UnknownBoundary，而 snapshot(1) 仍能查單筆狀態。之後一張雙品項單寫入流水 3、4，第 4 筆新增 (4,0)。要求 committed(3) 會退到 2，要求 4 才能看到完整預約。
+基準只新增至多一列，無需對所有歷史列猜測交易。後續每個產生流水的交易增加一列末筆，儲存量隨提交數成長。MAX(seq) 有主鍵可用，實際遷移含 COUNT(*) 和 DDL，不能保證固定時間。
+舊庫遷移與基準保護架構圖
+Store::init（鎖內執行） → v2.sql
+v2.sql（讀末筆） → ledger
+v2.sql（建表） → commit_ends
+commit_ends（至多一個基準） → 部分唯一索引
+commit_ends（禁止改刪） → 不可變觸發器
+committed（讀邊界） → commit_ends
+舊庫遷移與基準保護流程圖
+已持有寫鎖 → 建 commit_ends
+建 commit_ends → ledger 有列？
+ledger 有列？（是） → 寫最大 seq 與 1
+ledger 有列？（否） → 略過基準
+寫最大 seq 與 1 → 索引與觸發器
+略過基準 → 索引與觸發器
+索引與觸發器 → 寫版本 2
+寫版本 2 → 外層提交
+../src/v2.sql　｜　逐行導讀
+1–5　提交末筆結構
+1 -- 呼叫端持有 IMMEDIATE 交易。v1 只知道最後一次提交後的完整狀態。   ｜ 本檔假設外層已持有 IMMEDIATE 交易。舊庫只知道當下末筆屬於完整提交，無法由時間相同推回過去的分組。
+2 CREATE TABLE commit_ends(   ｜ 建立一張只存交易末筆的表。未用 IF NOT EXISTS，因此直接重跑腳本會遇到既有結構，重複升級請走 Store::upgrade。
+3     seq INTEGER PRIMARY KEY REFERENCES ledger(seq) CHECK(seq>0),   ｜ 使用同一個正整數作主鍵和外鍵。每個末筆只能標一次，並應指向 ledger 中存在的事件。
+4     baseline INTEGER NOT NULL CHECK(baseline IN (0,1))   ｜ baseline 為 1 表示舊版末筆，0 代表 v2 寫入交易的自然終點。禁止 NULL 和其他旗標。
+5 ) STRICT;   ｜ 以 STRICT 結束表宣告，實際寫入時仍須用同一連線打開外鍵檢查。
+6–8　舊版基準建立
+6 INSERT INTO commit_ends(seq,baseline)   ｜ 開始把舊流水的摘要插入新表。欄位順序為末筆號與是否為舊基準，資料來源是下一行查詢。
+7 SELECT MAX(seq),1 FROM ledger HAVING COUNT(*)>0;   ｜ 有資料才把 MAX(seq) 和常數 1 寫入。空庫時 HAVING 去掉聚合產生的單列，避免 NULL 主鍵被自動配號。
+8 CREATE UNIQUE INDEX one_baseline ON commit_ends(baseline) WHERE baseline=1;   ｜ 建立部分唯一索引，只索引 baseline 為 1 的列，保證至多一個舊基準。零旗標可有任意多列。
+9–13　保護邊界並標版本
+9 CREATE TRIGGER ends_no_update BEFORE UPDATE ON commit_ends   ｜ 將改寫末筆號或提升普通列為基準的 UPDATE 操作擋在生效前。
+10 BEGIN SELECT RAISE(ABORT,'immutable boundary'); END;   ｜ 觸發器以 ABORT 回報不可變更。這只中止當前 SQL 陳述，整筆升級仍靠外層交易處理失敗。
+11 CREATE TRIGGER ends_no_delete BEFORE DELETE ON commit_ends   ｜ 攔截刪除提交邊界，避免歷史查詢在同一要求序號下突然退回更早結果。
+12 BEGIN SELECT RAISE(ABORT,'immutable boundary'); END;   ｜ 拒絕命中現有列的刪除。對 REPLACE 觸發的內部刪除，應用連線也啟用遞迴觸發器。
+13 PRAGMA user_version=2;   ｜ 最後才更新版本號。這一步仍未提交，由呼叫端 commit 成功後，其他連線才看到整組新結構。
+從舊版保留唯一可信的末筆
+參數是 0 到 999 的十進位整數。使用 1 至 3 位 ASCII 數字，不加正負號。0 建立空的 v1 記憶體庫，正值則只放一筆收貨，直接指定 seq。每次都在 IMMEDIATE 交易套用正式 v2.sql。以 0 顯示查無舊基準，資料庫並沒有插入序號 0。此實驗略過檔案版本判斷，完整升級與復原請讀第 42 節。
+開啟升級 ｜ 要在檔案上演練，請明確開既有副本。使用 sqlite3.connect("file:harbor.db?mode=rw", uri=True)，找不到檔案就失敗。 ｜ 在檔案副本使用 go-sqlite3 時，以 file:harbor.db?mode=rw 作為 DSN，檢查 sql.Open 和 db.Ping() 的錯誤。本版驅動會截去一般路徑的 SQLite URI 參數，漏掉 file: 可能誤建檔案。 ｜ Store::upgrade 先檢查檔案並以不允許建立的旗標開啟。
+持有交易 ｜ 在本例的 LEGACY_TRANSACTION_CONTROL 下，executescript 執行前會先提交既有交易。第 15 行在腳本內 BEGIN IMMEDIATE，成功後由 with db 退出時提交，例外時回滾。另一種做法是把 COMMIT 放在腳本末尾，失敗時自行檢查 in_transaction 並回滾。 ｜ 用 BeginTx 後只透過該 Tx 操作，寫鎖模式由驅動設定，例如 _txlock=immediate。 ｜ 正式 db.rs 第 66–68 行用 TransactionBehavior::Immediate 取得寫鎖後重查版本，避免雙重遷移。實驗只有一個已知 v1 的記憶體庫，省略版本重查。
+讀取基準 ｜ fetchone 可能為 None，MAX 也可能是只有一欄 None 的 tuple。 ｜ 聚合遇到 NULL 時用 sql.NullInt64 或先在 SQL 中處理。 ｜ 查詢回放時 COALESCE 無基準為 0，只有舊基準前的正序號會被拒絕。
+檢驗與還原 ｜ Connection.backup 可製作一致副本，還原時使用新檔。 ｜ 可用專屬連線 VACUUM INTO 並檢查錯誤，避免直接複製正在寫入的主檔。 ｜ restore_v1_after_trial_upgrade 用 VACUUM INTO 製作備份，再分別驗證演練及還原檔案。
+0 ｜ 0 ｜ 沒有舊流水，HAVING 阻止產生假基準。
+1 ｜ 1 ｜ 單筆舊記錄的基準是 1。
+7 ｜ 7 ｜ 序號可跳號，基準取 MAX 而非 COUNT。
+999 ｜ 999 ｜ 最後已知提交仍是指定的序號。
+python3 m11/main.py 0
+with db 不會自己開始交易。請讓腳本的第一句是 BEGIN IMMEDIATE。
+Python · 從舊版保留唯一可信的末筆架構圖
+CLI 參數 → Python 腳本
+Python 腳本 → executescript 建表
+schema.sql（建庫腳本） → executescript 建表
+executescript 建表 → 記憶體庫
+Python 腳本（準備舊資料） → 記憶體庫
+v2.sql（遷移腳本） → 含 BEGIN 的 executescript
+記憶體庫（舊庫） → 含 BEGIN 的 executescript
+含 BEGIN 的 executescript（成功） → 退出 with 提交
+退出 with 提交（交易外） → Python 腳本 查詢基準
+Python 腳本 查詢基準 → 標準輸出
+Python · 從舊版保留唯一可信的末筆流程圖
+建 v1 庫及舊資料 → 啟動遷移交易
+啟動遷移交易 → ledger 有列？
+ledger 有列？（是） → 保留最大 seq
+ledger 有列？（否） → 略過基準
+保留最大 seq → 完成 v2 並提交
+略過基準 → 完成 v2 並提交
+完成 v2 並提交（成功） → 在交易外查基準或零
+在交易外查基準或零 → 入口列印結果
+m11/main.py　｜　逐行導讀
+1 from pathlib import Path   ｜ 使用相對於 modules 工作目錄的路徑取得正式 SQL，執行前確認工作位置。
+2 import sqlite3   ｜ 使用標準庫 SQLite 連線，所有資料只存在這次程序的記憶體。
+3 import sys   ｜ 從命令列接收單一受控參數。
+4    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+5 n = int(sys.argv[1])   ｜ 依題目範圍解析第一個十進位整數，未傳參數會失敗。
+6 db = sqlite3.connect(":memory:", isolation_level=None)   ｜ 取消 Python 的隱式交易管理，沒有明示 BEGIN 時每個陳述各自提交。
+7 db.execute("PRAGMA foreign_keys=ON")   ｜ 在任何交易開始前開啟當前連線的外鍵檢查。
+8 db.executescript(Path("../src/schema.sql").read_text(encoding="utf-8"))   ｜ 在全新空庫中套用正式 v1 建表、索引和觸發器腳本。
+9 if n > 0:   ｜ 正值代表指定舊末筆，零代表沒有任何收貨和流水。三次 INSERT 各自提交，只有後面的遷移才顯式開啟交易。
+10     db.execute("INSERT INTO stock VALUES('A',10,0,0)")   ｜ 建立品號 A 和 10 件可用量，讓後續收貨紀錄有合法外鍵。
+11     db.execute("INSERT INTO receipts VALUES('r','A',10)")   ｜ 建立和事件相符的舊收貨憑證。
+12     db.execute("INSERT INTO ledger VALUES(?,'r','receive','A',10,0,0,100)", (n,))   ｜ 明示舊末筆的序號，讓序號不一定等於列數。
+13 script = Path("../src/v2.sql").read_text(encoding="utf-8")   ｜ 取出正式升級腳本。本題只會在全新 v1 練習庫執行一次。
+14 with db:   ｜ 離開時若仍有交易便提交，若執行出錯則回滾。這個管理器不負責關閉連線。
+15     db.executescript("BEGIN IMMEDIATE;\n" + script)   ｜ 在同一批腳本內先取得寫入交易，避免把 BEGIN 放在 executescript 前而意外提前提交。
+16 row = db.execute("SELECT COALESCE(MAX(seq),0) FROM commit_ends WHERE baseline=1").fetchone()   ｜ 聚合始終有一列，沒有基準以 0 表示。
+17 print(row[0])   ｜ 取第一欄作為本次遷移可確定的舊末筆。
+18 db.close()   ｜ 關閉記憶體連線。
+go run -buildvcs=false -mod=readonly ./m11 0
+交易內若借用 db 查詢，單連線池可能一直等待。提交前使用 tx。
+Go · 從舊版保留唯一可信的末筆架構圖
+CLI 參數 → Go main
+Go main → db.Exec 建表
+schema.sql（建庫腳本） → db.Exec 建表
+db.Exec 建表 → 記憶體庫
+Go main（準備舊資料） → 記憶體庫
+v2.sql（遷移腳本） → tx.Exec
+記憶體庫（舊庫） → tx.Exec
+tx.Exec（成功） → tx.Commit
+tx.Commit（交易外） → Go main 查詢基準
+Go main 查詢基準 → 標準輸出
+Go · 從舊版保留唯一可信的末筆流程圖
+建 v1 庫及舊資料 → 啟動遷移交易
+啟動遷移交易 → ledger 有列？
+ledger 有列？（是） → 保留最大 seq
+ledger 有列？（否） → 略過基準
+保留最大 seq → 完成 v2 並提交
+略過基準 → 完成 v2 並提交
+完成 v2 並提交（成功） → 在交易外查基準或零
+在交易外查基準或零 → 入口列印結果
+m11/main.go　｜　逐行導讀
+1 package main   ｜ 把這個子目錄建成獨立的 Go 命令。
+2    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+3 import (   ｜ 匯集資料庫介面、格式化、檔案與解析 API。
+4 	"database/sql"   ｜ 提供連線池與查詢介面，具體 SQLite 功能由下方驅動提供。
+5 	"fmt"   ｜ 使用 Println 將輸出寫到標準輸出，保留末尾換行。
+6 	"os"   ｜ Args 提供輸入，ReadFile 用於載入專案 SQL。
+7 	"strconv"   ｜ 將輸入文字轉成固定寬度的整數。
+8    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+9 	_ "github.com/mattn/go-sqlite3"   ｜ 僅執行驅動註冊，讓 database/sql 找到 sqlite3 名稱。此驅動需要 CGO 和 C 編譯器。
+10 )   ｜ 匯入完成，下方集中處理非預期錯誤。
+11    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+12 func check(err error) {   ｜ 實驗約定環境或資料庫錯誤必須使命令失敗。
+13 	if err != nil {   ｜ nil 表示呼叫成功，其他值都不得當作正常結果。
+14 		panic(err)   ｜ 以非零狀態結束並顯示錯誤，方便定位失敗步驟。
+15 	}   ｜ 若無異常則不進入中止分支。
+16 }   ｜ 返回正在執行的實驗。
+17    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+18 func main() {   ｜ 從單次實驗入口取得受控輸入。
+19 	n, err := strconv.ParseInt(os.Args[1], 10, 64)   ｜ 使用有號十進位 64 位元數值，與 SQLite 整數對齊。
+20 	check(err)   ｜ 防止錯誤輸入被當作零代入。
+21 	db, err := sql.Open("sqlite3", ":memory:?_foreign_keys=on&_txlock=immediate")   ｜ 以驅動選項為新連線開啟外鍵並將 Begin 的交易模式指定為 IMMEDIATE，Open 成功不保證第一個 SQL 一定會成功。
+22 	check(err)   ｜ 檢查 Open 回傳的錯誤，例如驅動尚未註冊。此版 go-sqlite3 延後到取得實體連線時才解析 DSN 選項。若要提早發現錯誤，可用 db.Ping()，否則要檢查首次 Exec 等操作的結果。
+23 	defer db.Close()   ｜ 入口離開時關閉暫存連線池。此例不以 Close 作為交易是否提交的證據。
+24 	db.SetMaxOpenConns(1)   ｜ 記憶體資料庫依連線隔離。這個串行實驗限制同時一條連線，避免切到另一個空庫。
+25 	schema, err := os.ReadFile("../src/schema.sql")   ｜ 執行時讀取正式的 v1 建庫腳本，路徑以 modules 目錄為準。
+26 	check(err)   ｜ 讀檔失敗時不能用空字串當作已完成建庫。
+27 	_, err = db.Exec(string(schema))   ｜ 由 go-sqlite3 執行多個 DDL 陳述，忽略沒有業務意義的異動列數。
+28 	check(err)   ｜ 確定所需資料表和觸發器已建立，再執行實驗。
+29 	if n > 0 {   ｜ 若提供正序號，準備一筆有對應憑證的舊收貨。三次 INSERT 分別提交，尚未進入遷移交易。
+30 		_, err = db.Exec("INSERT INTO stock VALUES('A',10,0,0)")   ｜ 建立可用量為 10 的品號 A，先滿足外鍵的父列。
+31 		check(err)   ｜ 未能建立父列就停止，避免把外鍵失敗誤當成實驗結果。
+32 		_, err = db.Exec("INSERT INTO receipts VALUES('r','A',10)")   ｜ 寫入和收貨事件一致的舊憑證。
+33 		check(err)   ｜ 建立憑證應成功，否則沒有合法的測試前提。
+34 		_, err = db.Exec("INSERT INTO ledger VALUES(?,'r','receive','A',10,0,0,100)", n)   ｜ 以輸入值指定唯一一筆舊流水的 seq。
+35 		check(err)   ｜ 先確認有成功寫入再進行升級。
+36 	}   ｜ n 為零時略過所有舊資料的準備。
+37 	script, err := os.ReadFile("../src/v2.sql")   ｜ 用相同版本的遷移腳本重現正式庫的結構變更。
+38 	check(err)   ｜ 檔案不在時結束，避免部分初始化。
+39 	tx, err := db.Begin()   ｜ 驅動依 DSN 在唯一連線上建立 IMMEDIATE 交易。
+40 	check(err)   ｜ 沒有取得交易時不再執行後續 SQL。
+41 	defer tx.Rollback()   ｜ 意外退出會嘗試回滾。已提交後回傳 ErrTxDone，在這個清理動作中可略過。
+42 	_, err = tx.Exec(string(script))   ｜ 在 Tx 執行全部 DDL 與資料搬移，不能回頭在 db 上另取連線。
+43 	check(err)   ｜ 若批次失敗，以 panic 觸發延後安排的回滾。
+44 	check(tx.Commit())   ｜ 成功提交後才能重新透過 db 讀取基準。
+45 	var baseline int64   ｜ 準備可接受 SQLite INTEGER 的目的值。
+46 	check(db.QueryRow("SELECT COALESCE(MAX(seq),0) FROM commit_ends WHERE baseline=1").Scan(&baseline))   ｜ 聚合找出舊基準，空庫回 0，Scan 同時回報延遲查詢錯誤。
+47 	fmt.Println(baseline)   ｜ 輸出已知完整的舊末筆。
+48 }   ｜ 離開 main，執行延後安排的 Close 並釋放記憶體庫。
+cargo run --locked --quiet --bin m11 -- 0
+重複執行原始腳本會撞到既有表名，真實檔案請交給 Store::upgrade 辨識版本。
+Rust · 從舊版保留唯一可信的末筆架構圖
+CLI 參數 → Rust main
+Rust main → db.execute_batch 建表
+schema.sql（建庫腳本） → db.execute_batch 建表
+db.execute_batch 建表 → 記憶體庫
+Rust main（準備舊資料） → 記憶體庫
+v2.sql（遷移腳本） → tx.execute_batch
+記憶體庫（舊庫） → tx.execute_batch
+tx.execute_batch（成功） → tx.commit
+tx.commit（交易外） → Rust main 查詢基準
+Rust main 查詢基準 → 標準輸出
+Rust · 從舊版保留唯一可信的末筆流程圖
+建 v1 庫及舊資料 → 啟動遷移交易
+啟動遷移交易 → ledger 有列？
+ledger 有列？（是） → 保留最大 seq
+ledger 有列？（否） → 略過基準
+保留最大 seq → 完成 v2 並提交
+略過基準 → 完成 v2 並提交
+完成 v2 並提交（成功） → 在交易外查基準或零
+在交易外查基準或零 → 入口列印結果
+m11/main.rs　｜　逐行導讀
+1 use rusqlite::Connection;   ｜ 沿用 Harbor 的 Rust SQLite 驅動及 bundled 編譯設定。
+2    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+3 fn main() -> Result<(), Box<dyn std::error::Error>> {   ｜ 處理缺漏引數、解析錯誤及 SQL 失敗。問號會把非預期錯誤向外傳播。
+4     let n: i64 = std::env::args().nth(1).ok_or("missing")?.parse()?;   ｜ 取第一個參數並轉為 SQLite 相容的有號 64 位元整數。
+5     let mut db = Connection::open_in_memory()?;   ｜ 開啟單一記憶體連線，獨立執行正式 SQL，不經 Store 的檔案初始化流程。
+6     db.pragma_update(None, "foreign_keys", true)?;   ｜ 先開外鍵，使參照錯誤能在寫入時被發現。
+7     db.execute_batch(include_str!("../../src/schema.sql"))?;   ｜ 相對此 Rust 檔在編譯期嵌入正式建表腳本，並在執行期套用到空庫。
+8     if n > 0 {   ｜ 正序號建立一筆舊收貨，輸入零則讓流水保持空白。第 9–14 行的三次 INSERT 各自提交，遷移交易到第 16 行才開始。
+9         db.execute("INSERT INTO stock VALUES('A',10,0,0)", [])?;   ｜ 先建立可用量為 10 的父列，空參數陣列表示這裡沒有佔位符。
+10         db.execute("INSERT INTO receipts VALUES('r','A',10)", [])?;   ｜ 寫入與收貨動作相符的憑證。
+11         db.execute(   ｜ 向這條連線送出單筆新增事件的陳述。
+12             "INSERT INTO ledger VALUES(?,'r','receive','A',10,0,0,100)",   ｜ 將收貨 10 件記入 ledger，首欄以參數指定序號，讓序號可以跳號。
+13             [n],   ｜ 綁定 n 為唯一事件的序號，而非使用 COUNT 算出的位置。
+14         )?;   ｜ 若插入失敗立即結束，遷移必須基於有效舊資料。
+15     }   ｜ 結束舊資料準備。
+16     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;   ｜ 可變借用連線以限定交易生命週期，立即取得寫入資格。
+17     tx.execute_batch(include_str!("../../src/v2.sql"))?;   ｜ 執行專案的正式 SQL。失敗時留下未提交交易，由 Drop 嘗試回滾。
+18     tx.commit()?;   ｜ 消耗交易並檢查提交結果，之後才可再使用 db。
+19     let sql = "SELECT COALESCE(MAX(seq),0) FROM commit_ends WHERE baseline=1";   ｜ 查詢舊基準值，空集合以零作顯示用的哨兵。
+20     let baseline: i64 = db.query_row(sql, [], |r| r.get(0))?;   ｜ 透過閉包把第一列第一欄解碼為 i64。
+21     println!("{baseline}");   ｜ 印出已提交的基準或空庫的零。
+22     Ok(())   ｜ 只有成功完成預定判斷和輸出才回傳成功。
+23 }   ｜ 結束入口，相關資源在離開作用域時釋放。
+除錯　把每一列都補成完整交易 ｜ 第 7 行舊資料只保證最後已提交，不能由相同時間推定交易範圍。 ｜ 保留單一末筆基準，對舊序號的正值且小於基準者回 UnknownBoundary。
+除錯　空庫多出一筆邊界 ｜ 少了第 7 行 HAVING，空集合的 MAX 回 NULL，INTEGER PRIMARY KEY 可能自動配號或導致外鍵失敗。 ｜ 確認空庫的 commit_ends 為零列，committed(0) 是空庫存。
+除錯　直接重跑 SQL 遇到 table already exists ｜ 第 2 行建表只應在鎖內確認版本後執行。 ｜ 改用 Store::upgrade，重開 v2 直接返回，核對原基準沒被改寫。
+除錯　遷移一半留下新結構 ｜ 若把第 2–13 行拆成多個自動提交，索引衝突前的建表可能已持久化。 ｜ 整段由同一交易擁有，執行 migration_failure_keeps_v1 核對失敗後仍為版本 1。
+舊庫唯一一筆流水的 seq 是 7。升級後分別要求 committed(0)、committed(1)、committed(7) 會如何？若改成 seq 為 1 呢？
+第 7 行取 MAX(seq)，基準取決於末筆序號，與筆數無關。輸入 7 的三語實驗均印 7。依 history.rs 第 66–77 行，0 回傳空狀態，正整數 1 至 6 都回 UnknownBoundary，7 回放完整舊收貨。若唯一序號是 1，則基準為 1，0 仍可查，1 即包含整筆舊收貨，中間沒有要拒絕的正整數。

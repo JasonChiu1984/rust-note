@@ -1,0 +1,253 @@
+api|Axum 抽取器與 HTTP 錯誤|24|同樣是 422，為什麼一個回 JSON，另一個回文字？|cargo test --locked --test http distinguish_two_422_responses|數量零回 JSON，未知欄位 extra 回純文字，兩次拒絕均未入庫。
+主冊章號 24
+沿用 tests/http.rs 的 distinguish_two_422_responses，對空資料庫送兩次 PUT /receipts/r，兩次均宣告 application/json。第一次使用 sku 為 A、qty 為 0 的內容。第 54 行能把 0 解為 i64，第 56 行的 db.receive 卻在檢查數量時回 Invalid，於是第 16、34、36 行產生 422 和含 invalid input 的 JSON。第二次改成 qty 為 1 並額外加入 extra 欄位。第 54 行因未知欄位拒絕整份資料，沒有執行第 56 行，Axum 直接回 422 和包含 extra 的純文字。最後 GET /stock/A 仍回 404，證明兩次都沒有新增 A 的庫存。
+設 B 為實際讀入的 JSON 位元組數，Json 先緩衝主體再反序列化，正常解析工作量隨 B 增加，解碼出的字串與向量另占記憶體。第 48 行限制每份此類輸入為 16 KiB，無法推得全服務的記憶體上限。State、Path 與 Json 擷取都早於 run，滿載時也可能先付出解析成本。流水回應一次至多 100 列，先組成向量再序列化，記憶體還受各欄位和編碼後長度影響。這裡的八個工作名額並未限制 TCP 連線數。
+Axum 抽取器與 HTTP 錯誤架構圖
+請求 → Router
+Router（路由匹配） → Path、State、Json
+Path、State、Json（通過） → 業務 handler
+Path、State、Json（抽取拒絕） → HTTP 回應
+業務 handler → Service::run
+Service::run（取得許可） → Store
+Service::run（無名額Busy轉503） → IntoResponse
+Store（領域結果） → IntoResponse
+IntoResponse → HTTP 回應
+Router（健康檢查） → HTTP 回應
+Axum 抽取器與 HTTP 錯誤流程圖
+業務路由匹配 → 抽取成功？
+抽取成功？（否） → 框架直接回應
+抽取成功？（是） → Service::run
+Service::run → 有許可？
+有許可？（否） → Busy／503
+Busy／503 → 記錄內情並遮蔽
+有許可？（是） → 執行 Store 操作
+執行 Store 操作 → 成功？
+成功？（是） → Json 成功值
+成功？（否） → 屬於 5xx？
+屬於 5xx？（是） → 記錄內情並遮蔽
+屬於 5xx？（否） → 使用領域訊息
+記錄內情並遮蔽 → JSON 錯誤回應
+使用領域訊息 → JSON 錯誤回應
+../src/api.rs　｜　逐行導讀
+1–11　辨認 Axum、SQLite 與領域層的型別和別名
+1 use crate::{domain::*, runtime::Service};   ｜ 從同一個 crate 匯入公開的領域型別與 Service。後文的 Error 與單參數 Result<T> 都來自 domain。
+2 use axum::{   ｜ 開始分組匯入 Axum 的 HTTP 工具，將網路層依賴集中在這個模組。
+3     Json, Router,   ｜ Json<T> 在輸入端能解碼請求，在輸出端能序列化回應。Router 組合路徑和處理函式。
+4     extract::{DefaultBodyLimit, Path, State},   ｜ DefaultBodyLimit 設定支援它的擷取器所能讀取的上限，Path 擷取路徑值，State 取得應用程式狀態。
+5     http::StatusCode as Code,   ｜ 用 as 將 StatusCode 在此模組簡寫為 Code，後文的常數仍是有型別的 HTTP 狀態碼。
+6     response::{IntoResponse, Response},   ｜ IntoResponse 是轉換回應的 trait，Response 是帶有 Axum 回應主體的具體型別別名。
+7     routing::{get, post, put},   ｜ 三個小寫函式把處理函式綁到指定的 HTTP 方法，供 Router::route 使用。
+8 };   ｜ 結束 Axum 名稱清單。真正註冊路由要等到呼叫第 39 行的 router。
+9 use rusqlite::{Error as Sql, ErrorCode};   ｜ 把 rusqlite 的 Error 改名為 Sql，避免與領域 Error 同名。ErrorCode 可進一步區分 SQLite 的失敗原因。
+10 use serde_json::json;   ｜ 匯入 json! 巨集，用來組裝包含 error 欄位的 serde_json::Value。
+11    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+12–25　按領域錯誤與 SQLite 主錯誤碼決定 HTTP 狀態
+12 impl IntoResponse for Error {   ｜ 為本 crate 的 Error 實作外部 trait IntoResponse，符合孤兒規則。Axum 因而能將處理函式的 Err 分支轉成回應。
+13     fn into_response(self) -> Response {   ｜ 方法按值接手錯誤，統一產生 Response，讓各處理函式都能直接回傳領域錯誤。
+14         let code = match &self {   ｜ 對 &self 做模式比對。借用保留了完整錯誤，可在選定狀態碼後繼續記錄或格式化。
+15             Error::Missing => Code::NOT_FOUND,   ｜ 查無指定訂單或庫存時選 404。這一支有領域錯誤訊息，找不到路由的 404 則由框架處理。
+16             Error::Invalid => Code::UNPROCESSABLE_ENTITY,   ｜ 資料已通過 HTTP 擷取但違反業務規則時選 422，例如收貨數量為零。
+17             Error::Conflict | Error::Reused | Error::Shortage | Error::Capacity => Code::CONFLICT,   ｜ 用或模式合併四種 409 衝突，分別涵蓋狀態轉移不合法、單號改內容、存量不足與容量超限。
+18             Error::Busy => Code::SERVICE_UNAVAILABLE,   ｜ 服務無法取得執行名額時回 503。此時尚未呼叫資料庫閉包。
+19             Error::Storage(Sql::SqliteFailure(e, _))   ｜ 以巢狀模式拆開 Storage 和 SqliteFailure。e 借用底層 SQLite 錯誤，底線略過可選的文字詳情，還要看下一行。
+20                 if matches!(e.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) =>   ｜ 用守衛檢查主錯誤碼。matches! 只接受 DatabaseBusy 或 DatabaseLocked，其他 SQLite 失敗繼續往下比對。
+21             {   ｜ 模式和守衛都成立才執行這個分支，避免把每一種儲存錯誤都宣告成暫時忙碌。
+22                 Code::SERVICE_UNAVAILABLE   ｜ SQLite 正忙或鎖定也選 503。客戶端看見的狀態碼與第 18 行相同，伺服器日誌則可區分原因。
+23             }   ｜ 結束有守衛的分支。區塊末尾沒有分號，前一行的 Code 就是該分支的值。
+24             _ => Code::INTERNAL_SERVER_ERROR,   ｜ 萬用模式把其餘錯誤映為 500，涵蓋 Internal 與不符合上方守衛的儲存錯誤。
+25         };   ｜ 結束 match 表達式，把各支共同的 StatusCode 值綁到 code，接著才挑選可公開的內容。
+26–38　分開內部診斷與公開錯誤訊息，再組裝 JSON 回應
+26         let message = if code.is_server_error() {   ｜ 以 if 表達式建立 String。is_server_error 判斷狀態碼是否在 500 至 599，決定是否隱藏內部細節。
+27             eprintln!("request failed: {self:?}");   ｜ 用 Debug 格式將完整錯誤送往伺服器標準錯誤流。訊息可能含資料庫細節，日誌需要限制存取。
+28             if code == Code::SERVICE_UNAVAILABLE {   ｜ 在伺服器錯誤中再檢查是否為 503，讓客戶端能辨識忙碌狀態。
+29                 "busy".to_owned()   ｜ 將靜態字串切片轉為擁有內容的 String，對兩種來源的 503 都只公開 busy。
+30             } else {   ｜ 進入其餘 5xx 的訊息分支，目前第 24 行只會為它選出 500。
+31                 "internal failure".to_owned()   ｜ 產生通用的 internal failure 字串，避免把 SQLite 錯誤詳情放進 HTTP 主體。
+32             }   ｜ 結束內層 if，兩支都交出 String，成為外層伺服器錯誤分支的值。
+33         } else {   ｜ 其餘狀態碼改走這一支，目前包括 404、409、422。
+34             self.to_string()   ｜ 透過 Display 自動取得的 ToString 實作呼叫 to_string，採用 domain.rs 中 thiserror 設定的說明，讓同為 409 的錯誤仍能區分原因。
+35         };   ｜ 整個 if 表達式求值完成，message 現在是選好的公開訊息。
+36         (code, Json(json!({"error":message}))).into_response()   ｜ json! 建立含 error 欄位的值，Json 包裝它，最後透過元組的 IntoResponse 把狀態碼和 JSON 主體合為回應。
+37     }   ｜ 以第 36 行的尾端表達式回傳 Response，結束單次領域錯誤轉換。
+38 }   ｜ 結束這個 trait 實作。Path 或 Json 自身的擷取失敗具有別的錯誤型別，不會自動套用這套訊息格式。
+39–50　讀懂路由註冊、請求大小限制與 Router 狀態型別的變化
+39 pub fn router(service: Service) -> Router {   ｜ router 按值接收 Service，回傳 Router，預設等同 Router<()>，表示已經補齊對外提供服務所需的狀態。
+40     Router::new()   ｜ 從空路由開始，後續處理函式需要 State<Service>，故這一階段可推導為 Router<Service>，仍待提供服務實例。
+41         .route("/health", get(|| async { "ok" }))   ｜ 註冊 GET /health。請求到來才呼叫無參數閉包產生 Future，完成時回純文字 ok，無須取名額或查資料庫。
+42         .route("/receipts/{id}", put(receive))   ｜ 註冊 PUT 收貨，{id} 擷取一段收貨單號。這裡傳入函式 receive，尚未建立任何收貨紀錄。
+43         .route("/stock/{sku}", get(stock))   ｜ 註冊按 {sku} 查目前庫存的 GET，路徑比對成功後再由 stock 處理。
+44         .route("/orders", post(hold))   ｜ 註冊 POST /orders，訂單號與明細由請求主體提供，交給 hold 建立或重放預約。tests/http.rs 第 130–132 行示範路徑存在但方法錯誤時，框架回 405，不會執行 hold。
+45         .route("/orders/{id}", get(order))   ｜ 註冊 GET 查詢單張訂單。這個 {id} 對應訂單號，與收貨路徑的單號屬不同資料。
+46         .route("/orders/{id}/{action}", post(change))   ｜ 註冊 POST 改變訂單狀態，擷取順序是訂單號在前、動作在後，第 69 行依同樣順序解構。
+47         .route("/events/{after}", get(events))   ｜ 註冊 GET 流水查詢。{after} 是排除在結果之外的游標，由 events 擷取為帶正負號的整數。
+48         .layer(DefaultBodyLimit::max(16384))   ｜ 為前面已註冊的路由套用 16,384 位元組的預設主體上限。Json 擷取器會遵守它，超量時回 413，回應大小不受這一行限制。
+49         .with_state(service)   ｜ 將 service 提供給路由，補齊 State<Service> 的需求。回傳型別由函式簽名推導為 Router<()>。
+50 }   ｜ 結束路由建構，整串呼叫的最後一個值直接回傳。啟動 TCP 監聽由 main.rs 負責。
+51–60　由路徑與 JSON 擷取收貨資料，追蹤值何時移入阻塞工作
+51 async fn receive(   ｜ 開始宣告非同步收貨處理函式。Axum 先依序擷取各個參數，全部成功才進入函式本體。
+52     State(app): State<Service>,   ｜ 冒號右側宣告擷取器型別，左側以元組結構模式取出 app。此處取得 Service 的副本，仍共用原來的名額。
+53     Path(id): Path<String>,   ｜ 從路徑解出屬於此次請求的 String。Path 負責擷取，收貨單號是否合法則由 Store 驗證。
+54     Json(line): Json<Line>,   ｜ 請求主體只能被消耗一次，Json<Line> 因此放最後。語法錯誤或未知欄位會在這裡被拒絕，數量範圍稍後才檢查。
+55 ) -> Result<Json<Inventory>> {   ｜ 成功型別為包住 Inventory 的 Json，失敗型別是領域 Error。兩者都能交給 Axum 轉為 HTTP 回應。
+56     app.run(move |db| db.receive(&id, &line)).await.map(Json)   ｜ move 讓閉包擁有 id 與 line，再於執行時借給 db.receive。await 取得領域結果後，map(Json) 只把成功的目前庫存包成 Json。
+57 }   ｜ 結束收貨處理。重送相同單號和內容會讀到當前庫存，是否重複入帳由 Store 保證。
+58 async fn stock(State(app): State<Service>, Path(sku): Path<String>) -> Result<Json<Inventory>> {   ｜ stock 從 State 取得服務、從 Path 取出商品代碼。查詢只需要這兩項，不解碼請求主體。
+59     app.run(move |db| db.stock(&sku)).await.map(Json)   ｜ 閉包擁有 sku，呼叫時 &String 可強制轉型為 &str。Missing 等錯誤略過 map，保留給第 12 行的實作轉換。
+60 }   ｜ 結束庫存查詢。成功回應包含該品項的可用、預約和已售數量。
+61–66　比較建立預約與查詢訂單所需的輸入和所有權
+61 async fn hold(State(app): State<Service>, Json(req): Json<Hold>) -> Result<Json<Order>> {   ｜ hold 先取得服務，再把 JSON 解碼成擁有訂單號與明細向量的 Hold，回傳的成功資料則是完整 Order。缺少 JSON 所需的 Content-Type 時，抽取器可先回 415，見 tests/http.rs 第 130–132 行。
+62     app.run(move |db| db.hold(req)).await.map(Json)   ｜ move 閉包把 req 交給 db.hold，後者可原地排序明細。這種消耗捕獲值的閉包符合 run 要求的 FnOnce。
+63 }   ｜ 結束預約處理。成功的 Order 交由 Json 序列化，若庫存不足，Shortage 會由第 17 行映為 409。
+64 async fn order(State(app): State<Service>, Path(id): Path<String>) -> Result<Json<Order>> {   ｜ order 解構出服務與訂單號。即使同樣回傳 Json<Order>，這條 GET 路徑也不需要 Hold 主體。
+65     app.run(move |db| db.order(&id)).await.map(Json)   ｜ 把擁有的 id 移進阻塞工作，在其中短暫借給 db.order。await 後直接將查得的 Order 包裝，不會改變狀態。
+66 }   ｜ 結束訂單查詢。讀到 Held 只表示資料庫當下記錄的狀態，查詢本身不會執行逾期清理。
+67–72　從兩段路徑解析 Action，分辨解析失敗和狀態衝突
+67 async fn change(   ｜ 開始宣告改變訂單狀態的處理函式。操作參數都來自路徑，無須解析請求主體。
+68     State(app): State<Service>,   ｜ State 以與收貨相同的方式提供服務副本，讓狀態變更也受共用名額限制。
+69     Path((id, action)): Path<(String, Action)>,   ｜ Path 內層是二元組，外層模式一次拆出 String 與 Action。Serde 接受 confirm、cancel、expire，未知動作會在進入函式前得到 400。
+70 ) -> Result<Json<Order>> {   ｜ 回傳型別保證成功分支提供 Order。已辨識的動作仍可能因訂單狀態或到期時間遭拒。
+71     app.run(move |db| db.change(&id, action)).await.map(Json)   ｜ 閉包擁有 id 並按值帶入可複製的 Action。db.change 進入寫入交易判斷轉移，成功後才由 map 包裝訂單。
+72 }   ｜ 結束狀態變更處理。合法動作與既有狀態衝突時，Conflict 會交給第 17 行映為 409。
+73–75　用帶正負號的事件游標推演拒絕、分頁與空結果
+73 async fn events(State(app): State<Service>, Path(after): Path<i64>) -> Result<Json<Vec<Movement>>> {   ｜ events 把游標解為 i64。成功值是整頁 Vec<Movement> 包成的 Json，無法解為整數的路徑會在擷取時得到 400。
+74     app.run(move |db| db.events(after)).await.map(Json)   ｜ 將可複製的 after 帶入工作，讀取序號大於它的最多 100 筆流水。負數通過型別擷取後才由 db.events 拒絕，映為 422。
+75 }   ｜ 結束流水查詢。空頁仍是成功的向量，序列化為空陣列，讓呼叫端判斷目前已讀到末端。
+從 SQLite 延伸錯誤碼判讀 HTTP 回應
+輸入一串 ASCII 十進位數字，代表 1 到 65535 的模擬 SQLite 失敗碼。低八位為主碼，用以區分忙碌、鎖定和其他儲存失敗，每行輸出 HTTP 狀態碼、空格和公開訊息。Python 與 Go 用常數重現分類，Rust 建立帶有 private 文字的 SqliteFailure，直接呼叫 Harbor 的 Error::into_response 並解碼真實回應。正式程式會另外把診斷寫到標準錯誤流，只核對標準輸出。這個實驗不會開啟資料庫、製造鎖競爭或啟動監聽器，也不驗證每個數字是否是 SQLite 已定義的錯誤。
+路由與路徑參數 ｜ 以 FastAPI 為例，裝飾器註冊路徑，參數註記 after: int 由框架驗證。常見預設是驗證失敗回 422，Python int 的範圍也需另設界限。 ｜ Go 1.22 以上的 net/http.ServeMux 可註冊帶方法的路徑樣式，r.PathValue 取回字串，再用 strconv.ParseInt(s, 10, 64) 檢查格式和範圍。更早版本需另做路徑解析。 ｜ 第 47、73 行把路徑與 Path<i64> 配對。擷取器處理整數解析，領域方法判斷能否為負，因此 400 與 422 各有明確來源。
+嚴格 JSON 輸入與資源上限 ｜ 標準庫 json.loads 會建立 Python 物件，未知鍵一般會保留。應在讀取時限制位元組數，再按欄位集合和型別檢查，並留意 bool 也是 int 的子型別。 ｜ 以 http.MaxBytesReader 限制讀取，再用 json.Decoder.DisallowUnknownFields 配合具名結構。一次 Decode 成功後還要確認後續為 io.EOF，才可排除額外 JSON 值。 ｜ 第 48、54、61 行用有限大小的 Json 擷取器搭配 Line、Hold 的 deny_unknown_fields。反序列化先確保形狀與整數型別，數量和期限另由 check 驗證。
+共享應用程式狀態 ｜ 可將服務放在 FastAPI 的 app.state，透過 Request 或 Depends 取得。多個程序各有自己的物件，程序內也要留意同步工作是否會阻塞事件迴圈。 ｜ 處理函式可捕獲同一個 *Service 或使用指標接收者。net/http 可併發呼叫處理函式，可變資料需要同步，含鎖的服務值不宜反覆複製。 ｜ Router<Service> 表示尚待供應 Service。第 49 行提供它後得到 Router<()>，各次 State 擷取可複製服務，Arc 讓這些副本共用八張許可。
+回應與錯誤邊界 ｜ FastAPI 可註冊 exception_handler 將業務例外轉為 JSONResponse。RequestValidationError 另有自己的處理器，若要統一格式必須涵蓋兩邊。 ｜ 常見做法是用 errors.Is 或 errors.As 分類錯誤，再先設定 Header 和 WriteHeader，最後以 json.Encoder 寫主體。回應已寫出後便難以修改狀態碼。 ｜ 第 12–36 行讓領域 Error 實作 IntoResponse，成功分支使用 Json<T>。擷取失敗仍由框架產生回應，5xx 的內部詳情只在伺服器端記錄。
+空列表與分頁 ｜ 空 list 經 json.dumps 得到 []，None 則得到 null。將游標和每頁筆數送入資料庫查詢可避免先載入所有紀錄。 ｜ encoding/json 對 nil 切片預設輸出 null，若介面要求 []，可初始化為長度零的非 nil 切片，並在 SQL 層設定筆數上限。 ｜ 第 73–75 行成功型別固定為 Vec<Movement>，空向量會輸出 []。Store 依 seq 遞增取游標之後最多 100 列，下一頁沿用末列序號。
+5 ｜ 503 busy ｜ SQLITE_BUSY 表示資料庫忙碌。
+6 ｜ 503 busy ｜ SQLITE_LOCKED 也由伺服器分類為暫時無法服務。
+262 ｜ 503 busy ｜ SQLITE_LOCKED_SHAREDCACHE 的主碼是 6。
+517 ｜ 503 busy ｜ SQLITE_BUSY_SNAPSHOT 的低八位是 5，不能只比對完整數值。
+11 ｜ 500 internal failure ｜ SQLITE_CORRUPT 落入一般儲存失敗，回應隱藏內部原因。
+2067 ｜ 500 internal failure ｜ SQLITE_CONSTRAINT_UNIQUE 的主碼是 19。此處已包成 Storage，沒有轉為領域的 Reused。
+python3 m09/main.py 5
+直接用 517 和 SQLITE_BUSY 比較會漏掉延伸碼。先做 raw & 0xFF 再和兩個主碼常數比較。
+Python · 從 SQLite 延伸錯誤碼判讀 HTTP 回應架構圖
+CLI 參數 → Python 腳本 取低八位
+Python 腳本 取低八位 → 主碼分類
+sqlite3 常數（比較） → 主碼分類
+主碼分類 → Python 腳本 組合公開結果
+Python 腳本 組合公開結果 → 標準輸出
+Python · 從 SQLite 延伸錯誤碼判讀 HTTP 回應流程圖
+讀取模擬 SQLite 失敗碼 / sqlite3 常數 → 主碼為忙碌或鎖定？
+主碼為忙碌或鎖定？（是） → 503 與 busy
+主碼為忙碌或鎖定？（否） → 500 與通用訊息
+503 與 busy → 印出狀態碼和公開訊息
+500 與通用訊息 → 印出狀態碼和公開訊息
+m09/main.py　｜　逐行導讀
+1 from http import HTTPStatus   ｜ 引入 HTTPStatus，以具名列舉表示 HTTP 狀態，避免和 SQLite 的整數錯誤碼混用。
+2 import sqlite3   ｜ 只讀取 Python 標準庫提供的 SQLite 主錯誤碼常數，整支程式不會建立連線。
+3 import sys   ｜ sys.argv 提供這次模擬的單一數字參數。
+4    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+5 _, text = sys.argv   ｜ 用兩個名稱接住程式名和失敗碼文字。多傳或少傳參數都會使解包失敗。
+6 raw = int(text, 10)   ｜ 用十進位將文字轉成 Python int。題目只給 ASCII 數字，實際 int 接受的形式較寬。
+7 if not 1 <= raw <= 65535:   ｜ 限定在正的十六位元無號整數範圍，讓三語使用相同的輸入邊界。
+8     raise ValueError("code out of range")   ｜ 超出範圍時中止，避免把無效輸入的低八位誤判成某個真實主碼。
+9 primary = raw & 0xFF   ｜ 以位元 AND 留下最低八位。舉例來說，517 等於兩個 256 加 5，因此主碼為 5。
+10 if primary in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):   ｜ 將主碼和忙碌、鎖定兩個具名常數比較。相同主碼的延伸失敗都會進入這一支。
+11     status = HTTPStatus.SERVICE_UNAVAILABLE   ｜ 選擇 HTTP 503，表示服務暫時無法完成請求。
+12     message = "busy"   ｜ 公開內容統一為 busy，呼叫端無須知道是哪一種鎖造成失敗。
+13 else:   ｜ 其他主碼採用較通用的失敗回應，即使輸入代表唯一約束衝突也一樣。
+14     status = HTTPStatus.INTERNAL_SERVER_ERROR   ｜ 選擇 HTTP 500，對應正式程式的 Storage 未通過忙碌守衛時所走的分支。
+15     message = "internal failure"   ｜ 公開通用訊息，省去原始資料庫例外文字。
+16 print(status.value, message)   ｜ 用 HTTPStatus 的 value 取出整數，與訊息用一個空格隔開並附換行，供三語逐字比較。
+go run -buildvcs=false -mod=readonly ./m09 5
+驅動的 ErrNo 與 ErrNoExtended 用途不同。此處將低八位轉成 ErrNo，才與 ErrBusy、ErrLocked 做同型別比較。
+Go · 從 SQLite 延伸錯誤碼判讀 HTTP 回應架構圖
+CLI 參數 → Go main 取低八位
+Go main 取低八位 → 主碼分類
+sqlite3.ErrNo（比較） → 主碼分類
+主碼分類 → Go main 組合公開結果
+Go main 組合公開結果 → 標準輸出
+Go · 從 SQLite 延伸錯誤碼判讀 HTTP 回應流程圖
+讀取模擬 SQLite 失敗碼 / sqlite3.ErrNo → 主碼為忙碌或鎖定？
+主碼為忙碌或鎖定？（是） → 503 與 busy
+主碼為忙碌或鎖定？（否） → 500 與通用訊息
+503 與 busy → 印出狀態碼和公開訊息
+500 與通用訊息 → 印出狀態碼和公開訊息
+m09/main.go　｜　逐行導讀
+1 package main   ｜ 以獨立命令模擬 HTTP 錯誤轉換，無須啟動伺服器。
+2    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+3 import (   ｜ 分組匯入輸入、數值處理與錯誤分類所需的套件。
+4 	"fmt"   ｜ fmt 用於將狀態碼與公開訊息寫到同一行。
+5 	"net/http"   ｜ net/http 提供具名的 500 和 503 狀態碼常數。
+6 	"os"   ｜ os 提供命令列引數，經檢查後才會讀取索引一。
+7 	"strconv"   ｜ strconv 的 ParseUint 可要求十進位與位元寬度，並將解析失敗作為 error 傳回。
+8    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+9 	"github.com/mattn/go-sqlite3"   ｜ 具名匯入 go-sqlite3 以引用驅動的主錯誤碼型別和常數。這份驅動需要 CGO，本例不開資料庫。
+10 )   ｜ 結束匯入區，狀態碼和資料庫錯誤碼分屬兩個不同套件。
+11    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+12 func main() {   ｜ 命令入口每次只轉換一個失敗碼。
+13 	if len(os.Args) != 2 {   ｜ 程式名加一個輸入應共兩項，先檢查長度避免缺值時索引越界。
+14 		panic("expected one code")   ｜ 若輸入個數不符就中止，讓外層能辨識呼叫方式錯誤。
+15 	}   ｜ 結束個數檢查，接下來可存取 os.Args[1]。
+16 	raw, err := strconv.ParseUint(os.Args[1], 10, 16)   ｜ ParseUint 以十進位解析並要求能放入 16 位元，回傳型別仍為 uint64 和 error。
+17 	if err != nil {   ｜ 檢查格式或超出範圍的錯誤，失敗時不能使用同時回傳的數值。
+18 		panic(err)   ｜ 將解析錯誤明確報出並中止，避免意外把截限值帶入分類。
+19 	}   ｜ 執行到此代表數值已落在零至 65535。
+20 	if raw == 0 {   ｜ 另外排除零，因為本題模擬的是正數失敗碼。
+21 		panic("expected a positive code")   ｜ 以清楚的訊息說明輸入必須是正數。
+22 	}   ｜ 數值條件檢查完成，可以套用位元遮罩。
+23 	primary := sqlite3.ErrNo(raw & 0xff)   ｜ raw 與 0xff 做位元 AND 後轉成驅動的 ErrNo 型別，例如 262 會留下 6。
+24 	status, message := http.StatusInternalServerError, "internal failure"   ｜ 先設定預設結果 500 和通用訊息。短宣告同時建立狀態碼與字串兩個變數。
+25 	if primary == sqlite3.ErrBusy || primary == sqlite3.ErrLocked {   ｜ 判斷主碼是否等於 ErrBusy 或 ErrLocked。兩個比較的型別一致，不會把延伸碼誤當主碼。
+26 		status, message = http.StatusServiceUnavailable, "busy"   ｜ 條件成立才以一般賦值更新外面的兩個變數，同時把狀態和訊息改成 503、busy。
+27 	}   ｜ 結束特殊分流，其他失敗碼保留第 24 行的預設結果。
+28 	if _, err := fmt.Println(status, message); err != nil {   ｜ 印出數字與字串，以單一空格分隔。忽略寫入長度，保留 error 做檢查。
+29 		panic(err)   ｜ 若標準輸出寫入失敗則報錯，避免把不完整的結果當作成功案例。
+30 	}   ｜ 結束寫入錯誤處理，正常輸出已附加換行。
+31 }   ｜ 命令結束。被模擬的 500 和 503 都是正常分類結果，程序本身可成功返回。
+cargo run --locked --quiet --bin m09 -- 5
+若直接印出 Debug，可能把 private 送給客戶端。讓正式 IntoResponse 做公開訊息轉換，再從回應主體讀出 error。
+Rust · 從 SQLite 延伸錯誤碼判讀 HTTP 回應架構圖
+CLI 參數 → main 建立 Storage
+main 建立 Storage → Error::into_response
+Error::into_response → HTTP 回應
+HTTP 回應 → main 取狀態碼
+HTTP 回應 → main 解碼 JSON
+main 取狀態碼 → main 組合公開結果
+main 解碼 JSON → main 組合公開結果
+main 組合公開結果 → 標準輸出
+Rust · 從 SQLite 延伸錯誤碼判讀 HTTP 回應流程圖
+讀取模擬 SQLite 失敗碼 / IntoResponse → 主碼為忙碌或鎖定？
+主碼為忙碌或鎖定？（是） → 503 與 busy
+主碼為忙碌或鎖定？（否） → 500 與通用訊息
+503 與 busy → 印出狀態碼和公開訊息
+500 與通用訊息 → 印出狀態碼和公開訊息
+m09/main.rs　｜　逐行導讀
+1 use axum::{body::to_bytes, response::IntoResponse};   ｜ 引入讀取回應主體的非同步函式與 IntoResponse trait，讓正式領域錯誤可使用同名方法。
+2 use harbor::domain::Error;   ｜ 使用 Harbor 公開的 Error 列舉，觀察專案實際提供給客戶端的回應。
+3 use rusqlite::{Error as Sql, ffi};   ｜ 將 rusqlite::Error 簡寫為 Sql，ffi 模組則能從原始整數建立底層 SQLite 錯誤值。
+4 use serde_json::Value;   ｜ Value 可承載解碼後的 JSON，方便實驗檢查 error 欄位是否存在且為字串。
+5 use std::num::NonZeroU16;   ｜ NonZeroU16 在型別層排除零，並把輸入上限限制在 65535。
+6    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+7 #[tokio::main(flavor = "current_thread")]   ｜ Tokio 巨集使用單執行緒執行環境，供下方等待主體資料使用，沒有開啟 TCP 埠。
+8 async fn main() -> Result<(), Box<dyn std::error::Error>> {   ｜ 入口的裝箱錯誤型別可接納參數解析、回應讀取及 JSON 解碼等不同來源的錯誤。
+9     let mut args = std::env::args().skip(1);   ｜ 從程式名之後開始走訪參數，mut 讓 next 可以改變迭代位置。
+10     let raw: NonZeroU16 = args.next().ok_or("missing code")?.parse()?;   ｜ 缺少輸入時由 ok_or 報錯。parse 依左側推導為 NonZeroU16，同時拒絕零與超出範圍的數值。
+11     if args.next().is_some() {   ｜ 若仍能取到一個引數，代表呼叫方式超出本實驗的單一參數契約。
+12         return Err("expected one code".into());   ｜ 直接回傳參數錯誤，避免只處理其中一碼並默默忽略其餘值。
+13     }   ｜ 輸入檢查完成，此時 raw 已由型別保證為正值。
+14     let cause = ffi::Error::new(i32::from(raw.get()));   ｜ get 取出 u16，再無損轉為 i32。ffi::Error::new 依最低八位判定 code，並在 extended_code 保留完整數值。
+15     let failure = Sql::SqliteFailure(cause, Some("private".into()));   ｜ 建立 SqliteFailure，附上模擬的內部診斷 private，稍後可觀察這段文字是否被帶進公開訊息。
+16     let response = Error::Storage(failure).into_response();   ｜ 包為 Error::Storage，直接呼叫 api.rs 的 IntoResponse 實作。正式程式會把 5xx 診斷送往標準錯誤流，另建立客戶端回應。
+17     let status = response.status().as_u16();   ｜ 先借用回應並複製出 u16 狀態碼，避免在下一行消耗 response 後還要使用它。
+18     let body = to_bytes(response.into_body(), 1024).await?;   ｜ into_body 取得主體所有權，to_bytes 最多收集 1024 位元組。這是測試讀回應的上限，與伺服器的請求大小限制分開。
+19     let value: Value = serde_json::from_slice(&body)?;   ｜ 借用回應位元組解析為 Value。若正式實作改回純文字，問號就會直接傳出 JSON 解碼錯誤。
+20     let message = value["error"].as_str().ok_or("missing error message")?;   ｜ 從 error 欄位借用字串，缺失或型別不符時由 ok_or 轉為明確失敗。此時 value 必須仍然存活。
+21     println!("{status} {message}");   ｜ 標準輸出只印客戶端真實收到的狀態碼和訊息，實驗本身無須再推導一次分類。
+22     Ok(())   ｜ 即使模擬的是伺服器錯誤，只要讀取和驗證回應成功，實驗程序就回傳成功。
+23 }   ｜ 結束入口，回應位元組和 JSON 值在離開作用域時釋放。
+除錯　用 JSON 解析所有 422，偶爾得到解析錯誤。 ｜ 第 54 行 Json<Line> 遇到未知欄位時，Serde 的 deny_unknown_fields 會使擷取失敗，Axum 直接回純文字。數量為零則到第 56 行後才產生 Invalid，經第 16、36 行回 JSON。 ｜ 客戶端先檢查 Content-Type 再解析。若介面要求統一格式，顯式處理 JsonRejection。用 tests/http.rs 的 distinguish_two_422_responses 同時核對媒體型別、內容與未入帳的結果。
+除錯　新增另一個擷取器後，put(receive) 開始報 Handler 的 trait 約束錯誤。 ｜ 第 54 行的 Json 要讀取主體，Axum 要求前面各參數能從請求的其他部分擷取。若把 Path 放在 Json 後面，就會要求 Json 實作不適用的 FromRequestParts。 ｜ 按 State、Path、Json 排列，只保留一個讀主體的擷取器，執行 cargo check --locked，再用 round_trip 核對收貨和查詢。
+除錯　將 /events/nope 和 /events/-1 都當成應回 422。 ｜ 第 73 行 Path<i64> 無法解析 nope，直接回 400。負一可以解為 i64，第 74 行才由 Store 判定為 Invalid。 ｜ 分開設置型別錯誤與範圍錯誤的斷言。tests/http.rs 的 protocol_errors 與 bad_inputs 分別覆蓋這兩條路徑。
+除錯　認為請求主體超過 16 KiB 就一定會被伺服器拒絕。 ｜ 第 48 行 DefaultBodyLimit 只影響遵守預設上限的擷取器。第 41 行健康檢查無須擷取主體，直接逐幀讀取的自訂處理也可能繞過此設定。 ｜ 用 bad_inputs 對 POST /orders 送 17,000 位元組並確認 413。若其他路徑也必須限制總量，需在讀取端或入口另外實施並測試。
+除錯　把所有 Storage 一律回 503，客戶端對資料庫結構損壞也反覆重試。 ｜ 第 19–20 行只挑出 DatabaseBusy 和 DatabaseLocked。其他錯誤若直接當忙碌處理，就會失去第 24 行的 500 分流。 ｜ 保留模式守衛。可在測試中分別建立含 SQLITE_BUSY、SQLITE_LOCKED、SQLITE_CORRUPT 的 SqliteFailure，再將 Error::Storage 轉成回應，應依序為 503、503、500，主體皆不得包含底層詳情。
+除錯　以為同一單號重送成功就會取得第一次收貨時完全相同的回應。 ｜ 第 56 行取得 db.receive 的結果。它對相同請求避免重複記帳，但每次仍查詢當前庫存。 ｜ 先用 r1 收 A 三件，再用 r2 收兩件，最後以 r1 重送原內容。預期可用量為五、流水只有兩筆。若把 r1 數量改成四，則第 17 行回 409。
+資料庫已有一張確認完成的訂單 o。先 POST /orders/o/unknown，再 POST /orders/o/cancel，最後 POST /orders/o/confirm。假設服務有名額且資料庫正常，三次各回什麼，會多記幾筆流水？
+依序為 400、409、200，新增流水零筆。unknown 在第 69 行的 Action 擷取階段就失敗。cancel 可進入第 71 行，但已確認的訂單不能取消，由第 17 行轉為 409。重送 confirm 經 Order::next 得到原狀態，orders.rs 的 transition 提早回傳原單，未再次扣減或記帳。

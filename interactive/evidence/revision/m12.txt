@@ -1,0 +1,217 @@
+audit|從憑證、帳面與流水交叉稽核|43|如果只改憑證、帳面和流水都沒變，能找出來嗎？|cargo test --locked --test integrity audit_compares_documents_too|先更動收貨憑證查出 A，再改訂單狀態查出 A、B。
+主冊章號 43
+先收 A 共 10，帳面 available 和唯一 receive 流水都是 10。只在隔離副本把 receipts.qty 改成 11。第 18 行加總仍正確，然而第 13 行缺 11 的六元組，第 15 行多 10 的六元組。第 21、22 行去重後只得到 A。若改動只是 at，這個查詢不會檢出。
+預期事件列數與收貨量的筆數、訂單明細總行數相關。雙向 EXCEPT、UNION、分組可能需要暫存索引或磁碟。正式程式把所有差異收成 Vec，應留意差異 SKU 數量及查詢時間，不宜在每個寫入請求上全量掃描。
+從憑證、帳面與流水交叉稽核架構圖
+receipts → expected
+orders 展開明細 → expected
+ledger → actual
+expected → 雙向 EXCEPT
+actual → 雙向 EXCEPT
+ledger → 三欄總和與孤立檢查
+stock → 三欄總和與孤立檢查
+雙向 EXCEPT → 差異 SKU
+三欄總和與孤立檢查 → 差異 SKU
+從憑證、帳面與流水交叉稽核流程圖
+讀取同一快照 → 建構應有與實際集合
+建構應有與實際集合 → 找缺列與多列
+讀取同一快照 → 三欄加總及孤立列
+找缺列與多列 → UNION 去重
+三欄加總及孤立列 → UNION 去重
+UNION 去重 → 差異集合為空？
+差異集合為空？（是） → 無差異
+差異集合為空？（否） → 輸出排序後品號
+../src/audit.sql　｜　逐行導讀
+1–4　展開原始訂單
+1 -- 從收貨單與訂單重建每一筆應有的異動，再與帳面和實際流水核對。   ｜ 以三種來源互相比對。除了庫存總額，還要檢查每筆流水是否有收貨或訂單支持。
+2 WITH lines AS (   ｜ 第一段共用資料表運算式 lines 展開訂單。它只在本次查詢可用，不會建立永久表。
+3     SELECT o.id, o.status, j.value ->> '$.sku' AS sku, j.value ->> '$.qty' AS qty   ｜ 將每個品項轉成訂單號、目前狀態、品號和數量。->> 取出 SQL 純量，數量若是 JSON 整數便能直接做算術。
+4     FROM orders AS o, json_each(o.request,'$.lines') AS j   ｜ 對每張訂單在 $.lines 執行 json_each，每個陣列元素產生一列。損壞的 JSON 可能令整個查詢報錯。
+5–11　推導應有事件
+5 ), expected(reference,kind,sku,da,dh,ds) AS (   ｜ 下一個 CTE 定義應有流水的六欄形狀，順序必須與 actual 一致。seq 和時間不在比對範圍。
+6     SELECT id,'receive',sku,qty,0,0 FROM receipts   ｜ 收貨憑證表示可用量增加 qty，不改變預約和售出。代號取自 receipts.id。
+7     UNION ALL SELECT id,'held',sku,-qty,qty,0 FROM lines   ｜ 每個品項都曾經進入預約，包含已結案的訂單。用負 qty 和正 qty 記錄從可用移到預約。
+8     UNION ALL SELECT id,'confirmed',sku,0,-qty,qty FROM lines WHERE status='confirmed'   ｜ 已確認的訂單還要有第二次移轉，預約扣除、售出增加，可用量保持不動。
+9     UNION ALL SELECT id,status,sku,qty,-qty,0 FROM lines WHERE status IN ('cancelled','expired')   ｜ 取消與過期都把預約還回可用，採用實際狀態名稱作 kind。UNION ALL 組合應有的多類事件。
+10 ), actual AS (   ｜ 定義 actual，準備把實際流水投影到可比較的欄位。
+11     SELECT reference,kind,sku,da,dh,ds FROM ledger   ｜ 取出單據參照、事件類別、品號及三欄差額，忽略事件時間及順序，因此只能檢測欄位集合差異。
+12–16　雙向差集
+12 ), missing AS (   ｜ missing 代表有憑證依據但缺少對應的實際事件。
+13     SELECT * FROM expected EXCEPT SELECT * FROM actual   ｜ 從 expected 集合排除 actual，留下缺少的六元組。EXCEPT 會去除重複值，不是多重集合差集。
+14 ), extra AS (   ｜ extra 反方向檢查沒有憑證支持的事件，避免只查缺列時放過多寫的流水。
+15     SELECT * FROM actual EXCEPT SELECT * FROM expected   ｜ 由 actual 排除 expected，留下多出的六元組。數量不一致時通常兩個差集都會看到同一個 SKU。
+16 )   ｜ 結束 WITH 的定義。後面整體為一條查詢，使用同一個 SQLite 讀取快照。
+17–23　三欄總和與孤立列
+17 SELECT s.sku FROM stock s LEFT JOIN ledger l ON s.sku=l.sku   ｜ 以庫存為左表聯結流水，保留尚無流水的商品。只投影品號，實際比較在分組後執行。
+18 GROUP BY s.sku HAVING s.available!=COALESCE(SUM(l.da),0)   ｜ 逐 SKU 比較可用量與 da 總和。無流水時 SUM 回 NULL，COALESCE 使其按零比較。
+19     OR s.held!=COALESCE(SUM(l.dh),0) OR s.sold!=COALESCE(SUM(l.ds),0)   ｜ 同時檢查預約和售出。三個比較用 OR 相連，任一欄不符就應回報，即使三欄總和仍相同。
+20 UNION SELECT l.sku FROM ledger l LEFT JOIN stock s ON l.sku=s.sku WHERE s.sku IS NULL   ｜ 反向左聯結找出有流水卻沒有庫存列的孤立 SKU。這種資料可能來自未啟用外鍵的外部連線。
+21 UNION SELECT sku FROM missing   ｜ 把缺少事件的品號加入差異清單。UNION 的去重讓同一 SKU 最終只顯示一次。
+22 UNION SELECT sku FROM extra   ｜ 加入多出事件的品號。即使庫存總額一致，憑證與各筆流水不符仍能被偵測。
+23 ORDER BY 1   ｜ 依輸出第一欄 SKU 排序，便於 CLI、測試和人工核對重現一致的差異次序。
+帳面與流水相等仍可能失配
+輸入 1 到 99 的十進位收貨數量，只改收貨憑證。使用 1 至 2 位 ASCII 數字，不加正負號。三語在獨立的 v1 表中固定庫存和流水均為 10，使用專案 audit.sql 查出差異品號，不依賴 commit_ends。Go 範例按題設只保留唯一的品號，若加入第二個品號應改為附加至切片。全程不接觸真正服務檔案。
+逐列取得 ｜ sqlite3 迭代游標可逐列取出差異品號，執行與走訪都需處理例外。 ｜ Query 後 defer rows.Close，Scan 後還要檢查 rows.Err。 ｜ query_map 先建立迭代器，再 collect 到 Result，任一列解碼失敗都不交付部分清單。
+資料形狀 ｜ json.loads 會建立物件，若在 SQL 使用 json_each 則不必把整份憑證帶回應用程式。 ｜ 可在應用端 Unmarshal 到 typed struct，或交給 SQLite 同一查詢展開。 ｜ 正式查詢由 include_str! 載入，Serde 在讀單時另有驗證，SQL 不會自動套用 Rust 驗證。
+集合差異 ｜ set 差集去重，若需保留事件次數可比較 Counter。 ｜ 用 map[Key]int 累計每個可比較鍵的次數。 ｜ SQL 用 EXCEPT 做雙向集合比對，事件唯一性另由 schema.sql 約束。
+一致視圖 ｜ 分次 SELECT 要用相同讀取交易，否則中間可能有提交。 ｜ 跨查詢要用同一 sql.Tx，再交給同一連線讀取。 ｜ 單一 SELECT 在同一讀取快照比對多個來源，無須把三個結果分別拉回 Rust 合併。
+1 ｜ A ｜ 憑證少 9。
+9 ｜ A ｜ 少一件仍須檢出。
+10 ｜ balanced ｜ 唯一吻合的憑證。
+11 ｜ A ｜ 兩個差集都含 A，最終去重。
+python3 m12/main.py 1
+fetchall 回傳單欄元組的串列，直接用逗號 join(rows) 在有差異時會發生 TypeError。取出每筆 row[0] 的 SKU，再串接字串。
+Python · 帳面與流水相等仍可能失配架構圖
+CLI 參數 → Python 腳本
+Python 腳本 → executescript 建表
+schema.sql（建庫腳本） → executescript 建表
+executescript 建表 → 記憶體庫
+Python 腳本（準備帳目） → 記憶體庫
+audit.sql → db.execute
+記憶體庫（比對） → db.execute
+db.execute（逐列讀取） → fetchall
+fetchall → Python 腳本 檢查差異
+Python 腳本 檢查差異 → 標準輸出
+Python · 帳面與流水相等仍可能失配流程圖
+執行 audit.sql / fetchall → 有差異列？
+有差異列？（是） → 顯示品號 A
+有差異列？（否） → 顯示 balanced
+顯示品號 A → 印出查詢結果
+顯示 balanced → 印出查詢結果
+m12/main.py　｜　逐行導讀
+1 from pathlib import Path   ｜ 使用相對於 modules 工作目錄的路徑取得正式 SQL，執行前確認工作位置。
+2 import sqlite3   ｜ 使用標準庫 SQLite 連線，所有資料只存在這次程序的記憶體。
+3 import sys   ｜ 從命令列接收單一受控參數。
+4    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+5 n = int(sys.argv[1])   ｜ 依題目範圍解析第一個十進位整數，未傳參數會失敗。
+6 db = sqlite3.connect(":memory:", isolation_level=None)   ｜ 取消 Python 的隱式交易管理，沒有明示 BEGIN 時每個陳述各自提交。
+7 db.execute("PRAGMA foreign_keys=ON")   ｜ 在任何交易開始前開啟當前連線的外鍵檢查。
+8 db.executescript(Path("../src/schema.sql").read_text(encoding="utf-8"))   ｜ 在全新空庫中套用正式 v1 建表、索引和觸發器腳本。
+9 db.execute("INSERT INTO stock VALUES('A',10,0,0)")   ｜ 建立品號 A 和 10 件可用量，讓後續收貨紀錄有合法外鍵。
+10 db.execute("INSERT INTO receipts VALUES('r','A',?)", (n,))   ｜ 只讓憑證數量隨輸入改變，與既有庫存分開作為對照依據。
+11 db.execute("INSERT INTO ledger VALUES(1,'r','receive','A',10,0,0,100)")   ｜ 真實流水和庫存固定為 10，總額檢查本身不會報錯。
+12 audit = Path("../src/audit.sql").read_text(encoding="utf-8")   ｜ 使用正式對帳查詢。它只用到前三類資料與流水，不需要 v2 邊界。
+13 rows = db.execute(audit).fetchall()   ｜ 取出所有異常品號，只有 A 或空清單兩種結果。
+14 print(",".join(row[0] for row in rows) or "balanced")   ｜ 非空時串接查出的品號，沒有差異則輸出 balanced。
+15 db.close()   ｜ 測試資料隨記憶體庫一起釋放。
+go run -buildvcs=false -mod=readonly ./m12 1
+Rows.Next 回 false 也可能是取列失敗，仍需檢查 Rows.Err。
+Go · 帳面與流水相等仍可能失配架構圖
+CLI 參數 → Go main
+Go main → db.Exec 建表
+schema.sql（建庫腳本） → db.Exec 建表
+db.Exec 建表 → 記憶體庫
+Go main（準備帳目） → 記憶體庫
+audit.sql → db.Query
+記憶體庫（比對） → db.Query
+db.Query（逐列讀取） → Rows.Scan
+Rows.Scan → Go main 檢查差異
+Go main 檢查差異 → 標準輸出
+Go · 帳面與流水相等仍可能失配流程圖
+準備測試庫 → db.Query 執行稽核
+db.Query 執行稽核（成功） → result 預設 balanced
+db.Query 執行稽核（失敗） → 出錯即中止
+result 預設 balanced → rows.Next()？
+rows.Next()？（是） → Scan 讀取單一 SKU
+Scan 讀取單一 SKU（成功） → rows.Next()？
+Scan 讀取單一 SKU（失敗） → 出錯即中止
+rows.Next()？（否） → Rows.Err 為 nil？
+Rows.Err 為 nil？（否） → 出錯即中止
+Rows.Err 為 nil？（是） → 列印 result
+m12/main.go　｜　逐行導讀
+1 package main   ｜ 把這個子目錄建成獨立的 Go 命令。
+2    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+3 import (   ｜ 匯集資料庫介面、格式化、檔案與解析 API。
+4 	"database/sql"   ｜ 提供連線池與查詢介面，具體 SQLite 功能由下方驅動提供。
+5 	"fmt"   ｜ 使用 Println 將輸出寫到標準輸出，保留末尾換行。
+6 	"os"   ｜ Args 提供輸入，ReadFile 用於載入專案 SQL。
+7 	"strconv"   ｜ 將輸入文字轉成固定寬度的整數。
+8    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+9 	_ "github.com/mattn/go-sqlite3"   ｜ 僅執行驅動註冊，讓 database/sql 找到 sqlite3 名稱。此驅動需要 CGO 和 C 編譯器。
+10 )   ｜ 匯入完成，下方集中處理非預期錯誤。
+11    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+12 func check(err error) {   ｜ 實驗約定環境或資料庫錯誤必須使命令失敗。
+13 	if err != nil {   ｜ nil 表示呼叫成功，其他值都不得當作正常結果。
+14 		panic(err)   ｜ 以非零狀態結束並顯示錯誤，方便定位失敗步驟。
+15 	}   ｜ 若無異常則不進入中止分支。
+16 }   ｜ 返回正在執行的實驗。
+17    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+18 func main() {   ｜ 從單次實驗入口取得受控輸入。
+19 	n, err := strconv.ParseInt(os.Args[1], 10, 64)   ｜ 使用有號十進位 64 位元數值，與 SQLite 整數對齊。
+20 	check(err)   ｜ 防止錯誤輸入被當作零代入。
+21 	db, err := sql.Open("sqlite3", ":memory:?_foreign_keys=on")   ｜ 以驅動選項為新連線開啟外鍵，Open 成功不保證第一個 SQL 一定會成功。
+22 	check(err)   ｜ 檢查 Open 回傳的錯誤，例如驅動尚未註冊。此版 go-sqlite3 延後到取得實體連線時才解析 DSN 選項。若要提早發現錯誤，可用 db.Ping()，否則要檢查首次 Exec 等操作的結果。
+23 	defer db.Close()   ｜ 入口離開時關閉暫存連線池。此例不以 Close 作為交易是否提交的證據。
+24 	db.SetMaxOpenConns(1)   ｜ 記憶體資料庫依連線隔離。這個串行實驗限制同時一條連線，避免切到另一個空庫。
+25 	schema, err := os.ReadFile("../src/schema.sql")   ｜ 執行時讀取正式的 v1 建庫腳本，路徑以 modules 目錄為準。
+26 	check(err)   ｜ 讀檔失敗時不能用空字串當作已完成建庫。
+27 	_, err = db.Exec(string(schema))   ｜ 由 go-sqlite3 執行多個 DDL 陳述，忽略沒有業務意義的異動列數。
+28 	check(err)   ｜ 確定所需資料表和觸發器已建立，再執行實驗。
+29 	_, err = db.Exec("INSERT INTO stock VALUES('A',10,0,0)")   ｜ 建立可用量為 10 的品號 A，先滿足外鍵的父列。
+30 	check(err)   ｜ 未能建立父列就停止，避免把外鍵失敗誤當成實驗結果。
+31 	_, err = db.Exec("INSERT INTO receipts VALUES('r','A',?)", n)   ｜ 把參數當成收貨憑證數量，刻意允許與實際流水不同。
+32 	check(err)   ｜ 確認收貨單符合正數與外鍵要求。
+33 	_, err = db.Exec("INSERT INTO ledger VALUES(1,'r','receive','A',10,0,0,100)")   ｜ 帳面與流水保持 10，隔離要檢查的憑證偏差。
+34 	check(err)   ｜ 若未成功建立流水，不可繼續判斷。
+35 	query, err := os.ReadFile("../src/audit.sql")   ｜ 讀取正式 SQL，包括雙向集合差與三欄加總。
+36 	check(err)   ｜ 阻止檔案錯誤被誤解成零筆差異。
+37 	rows, err := db.Query(string(query))   ｜ 一次執行整條對帳查詢，結果可能沒有列。
+38 	check(err)   ｜ 檢查初始查詢階段的失敗。
+39 	defer rows.Close()   ｜ 若稍後中止，先釋放結果集再關閉連線池。
+40 	result := "balanced"   ｜ 尚未讀到異常品號，先以平衡作為候選輸出。
+41 	for rows.Next() {   ｜ 本實驗只有 A，查詢以 UNION 去重，至多一筆。
+42 		check(rows.Scan(&result))   ｜ 若有差異，直接用唯一一欄的品號覆寫候選結果。
+43 	}   ｜ 走訪至結束或遇到延遲錯誤。
+44 	check(rows.Err())   ｜ 排除迭代中斷，避免把查詢失敗當成平衡。
+45 	fmt.Println(result)   ｜ 顯示異常品號或 balanced。
+46 }   ｜ 離開 main，執行延後安排的 Close 並釋放記憶體庫。
+cargo run --locked --quiet --bin m12 -- 1
+不要用 filter_map 忽略解碼錯誤，collect 成 Result 才不會遺漏失敗。
+Rust · 帳面與流水相等仍可能失配架構圖
+CLI 參數 → Rust main
+Rust main → db.execute_batch 建表
+schema.sql（建庫腳本） → db.execute_batch 建表
+db.execute_batch 建表 → 記憶體庫
+Rust main（準備帳目） → 記憶體庫
+audit.sql → db.prepare
+記憶體庫（比對） → db.prepare
+db.prepare（逐列讀取） → query_map
+query_map → Rust main 檢查差異
+Rust main 檢查差異 → 標準輸出
+Rust · 帳面與流水相等仍可能失配流程圖
+執行 audit.sql / query_map → 有差異列？
+有差異列？（是） → 顯示品號 A
+有差異列？（否） → 顯示 balanced
+顯示品號 A → 印出查詢結果
+顯示 balanced → 印出查詢結果
+m12/main.rs　｜　逐行導讀
+1 use rusqlite::Connection;   ｜ 沿用 Harbor 的 Rust SQLite 驅動及 bundled 編譯設定。
+2    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+3 fn main() -> Result<(), Box<dyn std::error::Error>> {   ｜ 處理缺漏引數、解析錯誤及 SQL 失敗。問號會把非預期錯誤向外傳播。
+4     let n: i64 = std::env::args().nth(1).ok_or("missing")?.parse()?;   ｜ 取第一個參數並轉為 SQLite 相容的有號 64 位元整數。
+5     let db = Connection::open_in_memory()?;   ｜ 開啟單一記憶體連線，獨立執行正式 SQL，不經 Store 的檔案初始化流程。
+6     db.pragma_update(None, "foreign_keys", true)?;   ｜ 先開外鍵，使參照錯誤能在寫入時被發現。
+7     db.execute_batch(include_str!("../../src/schema.sql"))?;   ｜ 相對此 Rust 檔在編譯期嵌入正式建表腳本，並在執行期套用到空庫。
+8     db.execute("INSERT INTO stock VALUES('A',10,0,0)", [])?;   ｜ 先建立可用量為 10 的父列，空參數陣列表示這裡沒有佔位符。
+9     db.execute("INSERT INTO receipts VALUES('r','A',?)", [n])?;   ｜ 只改變收貨憑證的數量，建立對照組與故障組。
+10     db.execute(   ｜ 準備建立和庫存數字吻合的實際事件。
+11         "INSERT INTO ledger VALUES(1,'r','receive','A',10,0,0,100)",   ｜ 模擬收貨 10 件。此處刻意固定流水量且不使用參數 n，讓憑證成為唯一變因。
+12         [],   ｜ 這個陳述沒有佔位符，使用空參數陣列。
+13     )?;   ｜ 要求實際流水寫入成功，之後才能評估對帳結果。
+14     let mut stmt = db.prepare(include_str!("../../src/audit.sql"))?;   ｜ 編譯正式對帳查詢，生命週期不得超過連線。
+15     let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;   ｜ query_map 先執行查詢並回傳迭代器。每當消費端取下一列，才執行閉包將第一欄解碼為自有 String，並保留可能的失敗。
+16     let keys = rows.collect::<rusqlite::Result<Vec<_>>>()?;   ｜ collect 逐列消費迭代器，第一個 Err 即中止並由 ? 傳出。若誤把文字欄解作 i64 再轉字串，輸入 10 沒有差異列可能仍成功，輸入 9 才會碰到 A 並回報 InvalidColumnType。
+17     if keys.is_empty() {   ｜ 只有完整查詢得到零列才判為沒有差異。
+18         println!("balanced");   ｜ 憑證、庫存與流水在本查詢範圍一致。
+19     } else {   ｜ 異常路徑要印出品號供定位。
+20         println!("{}", keys.join(","));   ｜ 本題只有 A，正式查詢可交回多個已排序的 SKU。
+21     }   ｜ 完成結果顯示。
+22     Ok(())   ｜ 只有成功完成預定判斷和輸出才回傳成功。
+23 }   ｜ 結束入口，相關資源在離開作用域時釋放。
+除錯　對帳總量正確仍報差異 ｜ 第 13、15 行比對每份憑證和實際事件，與庫存加總是兩套證據。 ｜ 核對同一 reference、kind、sku 的三欄差額，先找出是哪張憑證失配。
+除錯　把 UNION ALL 當最後輸出 ｜ 第 20–22 行需要同一品號只報一次，多條原因可能同時成立。 ｜ 用 UNION 合併結果，獨立定位問題時再將原因分類列出。
+除錯　沒有流水的 SKU 逃過檢查 ｜ 第 18 行若直接比較 SUM 與數字，NULL 會使判斷成為未知。 ｜ 使用 COALESCE 並在副本建立非零庫存卻無流水的案例，應回報該 SKU。
+除錯　看到空清單便推論所有資料正確 ｜ 第 11 行未比時間、序號或提交邊界，EXCEPT 也會去重。 ｜ 另測 committed 的邊界與單據結構，損壞 JSON 引起查詢失敗時應視為驗收失敗。
+除錯　帳面和流水平衡，訂單卻有兩筆相同明細 ｜ 唯一鍵限制 ledger 的 kind、reference、sku，未限制 orders.request 的陣列。正常 Hold::check 會先拒絕重複 SKU。若直接損毀 JSON，第 13、15 行的 EXCEPT 會去重。 ｜ 在隔離副本收 A 十件，訂單 o 預約 A 兩件且仍為 held。保留帳面 8、2、0 和一筆 held 流水，只將 JSON 內的明細複製為兩筆相同的 A 各兩件，稽核仍回空。在第 2–4 行的 lines 定義後補右括號並接 SELECT id, sku, COUNT(*) FROM lines GROUP BY id, sku HAVING COUNT(*) > 1，即可查到 o、A、2。
+ledger 的唯一鍵完好時，稽核通過能證明訂單明細沒有重複嗎？
+不能。EXCEPT 不比較次數，即使流水鍵唯一，訂單 JSON 仍可能含有完全相同的兩行。對 lines 依 id 與 sku 分組查重，再核對 Hold::check。不同數量會產生不同六元組，不適用此去重反例。

@@ -1,0 +1,63 @@
+[package]
+name = "harbor-modules"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+[dependencies]
+harbor = { path = ".." }
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time", "sync"] }
+serde_json = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+tower = { version = "0.5", features = ["util"] }
+tempfile = "3"
+
+[[bin]]
+name = "m01"
+path = "m01/main.rs"
+
+[[bin]]
+name = "m02"
+path = "m02/main.rs"
+
+[[bin]]
+name = "m03"
+path = "m03/main.rs"
+
+[[bin]]
+name = "m04"
+path = "m04/main.rs"
+
+[[bin]]
+name = "m05"
+path = "m05/main.rs"
+
+[[bin]]
+name = "m06"
+path = "m06/main.rs"
+
+[[bin]]
+name = "m07"
+path = "m07/main.rs"
+
+[[bin]]
+name = "m08"
+path = "m08/main.rs"
+
+[[bin]]
+name = "m09"
+path = "m09/main.rs"
+
+[[bin]]
+name = "m10"
+path = "m10/main.rs"
+
+[[bin]]
+name = "m11"
+path = "m11/main.rs"
+
+[[bin]]
+name = "m12"
+path = "m12/main.rs"

@@ -1,0 +1,13 @@
+m01  100/100 inputs passed (96 new)  300/300 process checks passed
+m02  1800/1800 inputs passed (1794 new)  5400/5400 process checks passed
+m03  23/23 inputs passed (19 new)  69/69 process checks passed
+m04  9/9 inputs passed (5 new)  27/27 process checks passed
+m05  20/20 inputs passed (14 new)  60/60 process checks passed
+m06  9/9 inputs passed (4 new)  27/27 process checks passed
+m07  10/10 inputs passed (3 new)  30/30 process checks passed
+m08  58/58 inputs passed (52 new)  174/174 process checks passed
+m09  288/288 inputs passed (282 new)  864/864 process checks passed
+m10  64/64 inputs passed (54 new)  192/192 process checks passed
+m11  1000/1000 inputs passed (996 new)  3000/3000 process checks passed
+m12  99/99 inputs passed (95 new)  297/297 process checks passed
+Total  3480/3480 inputs passed (3414 new, 66 existing)  10440/10440 process checks passed  failures=0

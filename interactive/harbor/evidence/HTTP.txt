@@ -1,0 +1,37 @@
+   Compiling harbor v0.1.0 (harbor)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.51s
+http://127.0.0.1:3100
+HTTP demo OK
+ledger balanced
+[
+  {
+    "sku": "A",
+    "available": 7,
+    "held": 3,
+    "sold": 0
+  },
+  {
+    "sku": "B",
+    "available": 4,
+    "held": 1,
+    "sold": 0
+  }
+]
+{
+  "requested": 3,
+  "through": 2,
+  "stock": [
+    {
+      "sku": "A",
+      "available": 10,
+      "held": 0,
+      "sold": 0
+    },
+    {
+      "sku": "B",
+      "available": 5,
+      "held": 0,
+      "sold": 0
+    }
+  ]
+}

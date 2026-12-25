@@ -1,0 +1,4 @@
+HTTP demo OK
+Old order, changed TTL, failed second line, 404 and rollback: OK
+Competing for last 7 units: one 200 and one 409, stock A 0/7/3, seven events
+Restart check: snapshot(5) held=1, committed(5) through=4 held=4, audit balanced

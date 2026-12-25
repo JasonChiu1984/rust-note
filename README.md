@@ -1,0 +1,49 @@
+# Rust 實戰筆記 · Harbor
+
+收貨 10 件，預約 3 件，再重送同一張訂單，庫存會剩下 7 件還是 4 件？本教材從 Rust 所有權、錯誤處理與資料型別出發，逐步追到 HTTP 請求、資料庫交易與重送保護。
+
+**[下載完整離線教材](Rust-Offline.zip?raw=true)**　｜　**[查看 Rust 專案原始碼](interactive/harbor/src)**　｜　**[查閱三語語法速查表](interactive/harbor/Syntax.md)**
+
+## 開始閱讀
+
+手機可以直接選下方 PDF。電腦若要閱讀網頁版，請下載離線教材、完整解壓，再用瀏覽器開啟最外層的 `index.html`。GitHub 預覽 HTML 時會顯示原始碼。網頁版三冊皆可在停用 JavaScript 時閱讀。
+
+| 教材 | 內容 | 實作指南 |
+| --- | --- | --- |
+| [Rust 實戰筆記 · 113 頁](Rust-main.pdf) | 47 節，從型別、借用、生命週期到測試與服務整合 | [執行主專案](interactive/harbor/README.md) |
+| [Python、Go 轉 Rust · 214 頁](Rust-atlas.pdf) | 51 組三語對照，153 份可執行範例，含架構圖、流程圖、逐行解說與常見錯誤 | [執行語法範例](interactive/harbor/atlas/README.md) |
+| [讀懂一張訂單 · 251 頁](Rust-modules.pdf) | 12 個 Rust 與 SQL 模組，36 份三語實驗，從訂單驗證追到歷史稽核 | [執行模組實驗](interactive/harbor/modules/README.md) |
+
+## 第一個三語練習
+
+從儲存庫根目錄執行下列命令。建議使用 Python 3.11+、Go 1.24+、Rust 1.90.0 與 C 連結工具鏈。Cargo 首次建置時需要網路。
+
+```sh
+cd interactive/harbor/atlas
+python3 s01/main.py
+go run ./s01
+cargo run --quiet --locked --example s01
+```
+
+三個程式都會印出 `3`。比較 [Python 的 Final](interactive/harbor/atlas/s01/main.py)、[Go 的 const](interactive/harbor/atlas/s01/main.go) 和 [Rust 的 let](interactive/harbor/atlas/examples/s01.rs)，試著在輸出前重新賦值，觀察各語言在什麼時候會拒絕這項操作。
+
+## 驗證訂單交易
+
+從儲存庫根目錄執行以下測試。第二個品項庫存不足時，第一個品項的扣減也必須回滾。
+
+```sh
+cd interactive/harbor
+cargo test --locked --test business rollback_all_lines
+```
+
+對照 [訂單邏輯](interactive/harbor/src/orders.rs)、[交易處理](interactive/harbor/src/db.rs) 與 [整合測試](interactive/harbor/tests/business.rs)。完整三語模組實驗另需 Python 3.12+、Go 1.24.6+、CGO 與 SQLite，請先閱讀各冊的實作指南。
+
+## 互動版與校閱紀錄
+
+[原始碼與互動版壓縮檔](Source.zip?raw=true) 包含原教材與校閱證據。下載並解壓後，從 `Report.html` 所在資料夾進入 `harbor/Rust.html`。互動版的搜尋、切換語言與展開解答需要啟用 JavaScript。
+
+- [20 項複驗分數](interactive/Scores.csv) 與 [驗證說明](interactive/evidence/README.md)
+- [模組測試與反例](interactive/harbor/modules/Checks.md)
+- [語法範例校閱紀錄](interactive/harbor/atlas/Review.md)
+
+網頁、PDF 和壓縮檔是本次修訂的快照。修改範例原始碼後，這些檔案不會自動更新。

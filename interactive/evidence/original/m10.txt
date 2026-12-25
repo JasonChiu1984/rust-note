@@ -1,0 +1,304 @@
+main|命令、開檔與優雅停止|25|哪些入口可以建檔？哪些入口必須先有資料庫？|cargo test --locked --test cli maintenance_never_initializes_empty_files|五個維運命令均拒絕既有空檔，檔案仍為 0 位元組。
+主冊章號 25
+採用 tests/integrity.rs 的 rows_and_commits。先各自收 A 十件與 B 五件，流水 1、2 分別提交。訂單 o 一次預約 A 三件、B 一件，流水 3、4 同屬一次提交。傳入 committed 3 時，第 11 行得到 Some(3)，第 27 行開啟既有庫，第 34 行查到不大於 3 的最後完整提交是 2。第 35 行報告 requested 為 3、through 為 2，A 仍可用十件。換成 snapshot 3，第 37 行會納入預約 A 的那一筆，回傳陣列中 A 可用七件、預約三件，B 仍可用五件。兩條查詢都在第 39 行返回，沒有啟動監聽器。
+所有模式都需建立 Tokio 執行環境。命令解析只取少量參數，數字解析成本取決於字串長度。歷史查詢按頁讀流水，以 BTreeMap 累計不同 SKU。若重放 N 筆、出現 K 個品項，鍵長有界時應用層更新的比較次數上界為 O(N log(K+1))，另計資料庫查詢、連線與輸出成本。第 35、37 行會在持有庫存資料時再建立整份縮排 JSON 字串，尖峰記憶體也受輸出長度影響。服務模式沒有設定收尾逾時，慢連線或進行中的清理都可能延後退出。
+命令、開檔與優雅停止架構圖
+參數與 HARBOR_DB → main
+main（開庫） → Store
+Store（單次執行） → 維運命令
+main（本機監聽） → TcpListener
+TcpListener → axum::serve
+Axum router → axum::serve
+Store（透過Service） → worker
+停止訊號（Ctrl+C） → axum::serve
+axum::serve（排空後返回） → main 收尾
+main 收尾（oneshot並等候） → worker
+Store（透過Service） → Axum router
+命令、開檔與優雅停止流程圖
+讀取命令 → 語法正確？
+語法正確？（否） → 回傳錯誤
+語法正確？（是） → 維運？
+維運？（是） → 現有檔案？
+現有檔案？（否） → 回傳錯誤
+現有檔案？（是） → 執行升級或維運
+維運？（否） → 開庫與綁定
+開庫與綁定（成功） → 啟動 worker 與 HTTP
+啟動 worker 與 HTTP → 服務停止後通知 worker
+服務停止後通知 worker → 等待背景工作並傳回結果
+../src/main.rs　｜　逐行導讀
+1–9　沿著執行檔入口辨識執行環境、資料庫路徑與命令來源
+1 use harbor::{Store, api::router, runtime::Service};   ｜ 這個檔案是執行檔 crate 的入口，以套件中函式庫的名稱 harbor 匯入 Store、router 與 Service，把三個模組組裝起來。
+2 use tokio::{net::TcpListener, signal, sync::oneshot};   ｜ 從 Tokio 匯入非同步 TCP 監聽器、作業系統訊號工具與一次性通知通道，分別用於啟動、接收停止要求和通知工作者。
+3    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+4 #[tokio::main]   ｜ 屬性巨集建立同步入口與 Tokio 執行環境，驅動下方非同步主體。此專案啟用多執行緒功能，維運命令也會先建立執行環境。
+5 async fn main() -> Result<(), Box<dyn std::error::Error>> {   ｜ 成功回傳 ()，失敗以 Box<dyn std::error::Error> 統一不同來源的錯誤。問號可轉換相容的錯誤，入口回傳 Err 時程序會以失敗狀態結束。
+6     let path = std::env::var_os("HARBOR_DB").unwrap_or_else(|| "harbor.db".into());   ｜ var_os 回傳 Option<OsString>，保留作業系統的路徑表示。只有未設定 HARBOR_DB 才由閉包建立預設值，空字串也算已設定。
+7     let mut args = std::env::args().skip(1);   ｜ args 產生 String 迭代器，skip(1) 略過程式名稱，mut 讓後續 next 能移動游標。非 Unicode 的命令參數可能使 args 在迭代時恐慌。
+8     let command = args.next();   ｜ 取出第一個使用者參數作為 Option<String>。沒有命令時保留 None，稍後走服務模式。
+9     let usage = "usage: harbor [audit|sweep|snapshot SEQ|committed SEQ|upgrade]";   ｜ 將命令格式存為靜態字串切片。此處尚未輸出，遇到不合法的命令組合才把它轉成錯誤。
+10–17　用借用模式與迭代器檢查命令、序號和多餘參數
+10     let through = match command.as_deref() {   ｜ as_deref 把 Option<String> 暫借為 Option<&str>，能直接比對字面值並保留 command 給後續分派。match 會產生 Option<i64>。
+11         Some("snapshot" | "committed") => Some(args.next().ok_or(usage)?.parse::<i64>()?),   ｜ 兩種歷史查詢都再取一個參數。ok_or 將缺值變成用法錯誤，第一個問號取出字串，parse::<i64> 檢查格式與數值範圍，第二個問號傳遞解析錯誤。
+12         None | Some("audit" | "sweep" | "upgrade") => None,   ｜ 服務模式及這三個維運命令都不消耗序號，回傳 None。此處的 None 表示沒有查詢上限，仍須另看 command 才知道要做哪件事。
+13         _ => return Err(usage.into()),   ｜ 未知命令直接返回錯誤。into 依入口的錯誤型別把 usage 轉成可裝箱回傳的錯誤值。
+14     };   ｜ 結束命令分類並綁定 through。負數能成功解析成 i64，值域限制要到歷史查詢時才檢查。
+15     if args.next().is_some() {   ｜ 在預期參數都消耗完後再取一次。有剩餘值就代表參數過多，連 upgrade 等會寫資料的命令也先過這一關。
+16         return Err(usage.into());   ｜ 立即以用法錯誤離開，避免忽略多餘參數後仍操作資料庫。
+17     }   ｜ 到此命令的名稱與參數個數已通過初步檢查，接下來才碰檔案系統。
+18–31　區分明確升級、開啟既有資料庫與允許建立新檔的服務模式
+18     if command.is_some() && !std::path::Path::new(&path).is_file() {   ｜ 有命令才因短路運算而檢查指定路徑是否為一般檔案。Path::new 借用 OsString，保留 path 的所有權給下方分支。
+19         return Err("database not found".into());   ｜ 路徑缺失、為目錄或無法查詢中繼資料時，is_file 都可能為假。這裡統一報 database not found。
+20     }   ｜ 結束維運命令的預檢。路徑之後仍可能改變，實際開檔模式和版本檢查由 Store 負責。
+21     if command.as_deref() == Some("upgrade") {   ｜ 先單獨辨認 upgrade，讓舊版資料庫可以進入明確的升級流程。
+22         Store::upgrade(path)?;   ｜ 把 path 移給 Store::upgrade。若失敗就傳遞錯誤，成功時捨棄回傳的 Store，因為這條命令只需確認版本。
+23         println!("schema v2");   ｜ 成功後才把 schema v2 印到標準輸出。原本已是 v2 的資料庫也能走到這裡。
+24         return Ok(());   ｜ 回傳成功並結束整個 main，防止升級後繼續開庫或監聽連線。
+25     }   ｜ 結束升級分支。移走 path 的控制路徑都已經返回，所以其他分支仍可使用它。
+26     let store = if command.is_some() {   ｜ 用 if 表達式選擇開庫策略。兩條路徑都交出領域 Result<Store>，等第 31 行統一處理。
+27         Store::existing(path)   ｜ 其他維運命令以 Store::existing 開啟現有資料庫，拒絕初始化空檔。sweep 仍能寫入，existing 並不表示唯讀。
+28     } else {   ｜ 沒有提供命令時進入服務啟動流程，這條分支允許建立新資料庫。
+29         Store::open(path)   ｜ Store::open 可以建立新檔及初始化合適的空庫，遇到 v1 會要求另行執行 upgrade。
+30     }   ｜ 結束 if 表達式，後面緊接的方法套用在整個分支結果上，兩種開庫方式共用它。
+31     .map_err(|e| e.to_string())?;   ｜ map_err 把開庫錯誤轉成 Display 文字，再由問號轉為入口的錯誤型別。成功時 store 才綁到 Store，失敗時原本的具體錯誤型別已丟失。
+32–40　比較逐筆回放與完整提交報告的輸出契約
+32     if let Some(seq) = through {   ｜ if let 只在 through 是 Some 時取出 i64 序號，將兩種歷史查詢集中處理。
+33         if command.as_deref() == Some("committed") {   ｜ 再借用命令字串，區分依完整交易提交點查詢和依流水逐筆回放。
+34             let report = store.committed(seq).map_err(|e| e.to_string())?;   ｜ committed 找到不超過 seq 的最後完整提交，產生包含 requested、through、stock 的 Report。若處於無法還原的舊版邊界，錯誤以文字向上傳遞。
+35             println!("{}", serde_json::to_string_pretty(&report)?);   ｜ 借用報告做縮排 JSON 序列化，成功才交給 println! 印到標準輸出。問號處理序列化失敗。
+36         } else {   ｜ 進入另一個有序號的命令。第 11 行已限制來源，所以此處可確定是 snapshot。
+37             println!("{}", serde_json::to_string_pretty(&store.snapshot(seq)?)?);   ｜ 先求值 store.snapshot(seq) 並檢查內層問號，再借用產生的庫存向量做序列化，外層問號也成功才印 JSON 陣列。序號可落在交易中途。
+38         }   ｜ 兩種歷史輸出在這裡會合，任一查詢或序列化錯誤都已提前離開 main。
+39         return Ok(());   ｜ 查詢成功就結束程序，避免繼續進入維運分派或啟動 HTTP。
+40     }   ｜ 結束 through 的條件區塊。能繼續走的情況只餘 audit、sweep 或沒有命令。
+41–56　追蹤對帳與單批清理的提前返回和程序狀態
+41     match command.as_deref() {   ｜ 重新以 Option<&str> 比對命令，決定是否仍有一項維運工作需要完成。
+42         Some("audit") => {   ｜ 進入 audit 分支，準備核對庫存、單據和流水。
+43             let mismatch = store.discrepancies()?;   ｜ discrepancies 以一次查詢取得不一致的 SKU 清單 Vec<String>。資料庫查詢失敗會從問號直接返回，與查出差異分開。
+44             if !mismatch.is_empty() {   ｜ 檢查清單是否非空。查詢本身成功但發現差異時，命令仍要以失敗結束。
+45                 return Err(format!("mismatch: {mismatch:?}").into());   ｜ format! 用 Debug 格式列出差異清單，轉為裝箱錯誤並提前返回，讓自動化腳本可檢查失敗狀態。
+46             }   ｜ 結束差異分支。只有清單為空才能繼續輸出成功訊息。
+47             println!("ledger balanced");   ｜ 把 ledger balanced 印到標準輸出，表示這一次查詢所核對的條件都通過。
+48             return Ok(());   ｜ 回傳成功，核對結果清單等區域值也隨作用域結束而釋放。
+49         }   ｜ 關閉 audit 的 match 分支，所有執行路徑都已離開 main。
+50         Some("sweep") => {   ｜ 進入單次逾期清理命令。這個分支直接使用同步 Store，無須啟動背景定時器。
+51             println!("expired={}", store.sweep()?);   ｜ 先執行 sweep 並以問號檢查交易結果，再將本批成功清理的張數寫為 expired=N，每批至多 50 張。
+52             return Ok(());   ｜ 單次清理完成就返回成功，即使還有下一批，也不會在這個命令內重跑。
+53         }   ｜ 結束 sweep 分支，與上方 audit 一樣不會啟動伺服器。
+54         Some(_) => return Err(usage.into()),   ｜ 補足其餘 Some 的比對以滿足窮盡性。若日後只在前面放行新命令卻忘了在此處理，仍會回傳用法錯誤。
+55         None => {}   ｜ 沒有命令就執行空區塊，產生 ()，使控制流程自然前往服務啟動段落。
+56     }   ｜ 結束命令分派。能到達下一行的只有服務模式，而且此時資料庫已經開啟過。
+57–61　先綁定位址，再建立共享服務與可等候的背景任務
+57     let listener = TcpListener::bind("127.0.0.1:3100").await?;   ｜ 等待綁定 IPv4 回送位址的 3100 埠。若被占用，問號會傳遞 I/O 錯誤，背景清理工作尚未啟動。
+58     let service = Service::new(store);   ｜ 把 Store 移入 Service，建立供 HTTP 與背景工作共用的一組八張許可。
+59     let (stop, rx) = oneshot::channel();   ｜ 建立一次性通道並解構成傳送端 stop 與接收端 rx。下方 worker 的簽名讓編譯器推導載荷為 ()。
+60     let task = tokio::spawn(service.clone().worker(rx));   ｜ clone 服務副本交給 worker，再由 tokio::spawn 排程。保留 JoinHandle<()> 以便結束時等候，原來的服務仍可交給路由。
+61     eprintln!("http://127.0.0.1:3100");   ｜ 將已綁定的本機網址寫到標準錯誤流。印出此訊息只表示綁定成功，伺服器的等待還在後面。
+62–73　依序完成 HTTP 關閉、通知工作者、等待結果與回傳狀態
+62     let outcome = axum::serve(listener, router(service))   ｜ 將 listener 和組好的 Router 移入 axum::serve。這裡開始組裝服務，整個呼叫鏈到第 68 行才等它運行完畢。
+63         .with_graceful_shutdown(async {   ｜ 註冊一個完成時會啟動平順關閉的 Future。建立 async 區塊不會同步卡在等待 Ctrl+C 的操作上。
+64             if let Err(err) = signal::ctrl_c().await {   ｜ 伺服器驅動此 Future 時才等待 Ctrl+C。成功就略過錯誤區塊，監聽訊號失敗時則綁定 err。
+65                 eprintln!("signal: {err}")   ｜ 將作業系統訊號錯誤寫入標準錯誤流。這裡只記錄，沒有把錯誤傳給 main。
+66             }   ｜ 結束 if let。無論訊號到來或取得失敗，接下來都會完成這個通知 Future。
+67         })   ｜ 結束 async 區塊和關閉設定。Future 輸出為 ()，完成後 Axum 停止接受新連線並等待既有連線工作結束。
+68         .await;   ｜ 等待伺服器關閉，將 io::Result<()> 留在 outcome。這一步包括等待連線收尾，背景工作者的停止通知還沒送出。
+69     let _ = stop.send(());   ｜ 送出 () 通知清理工作者停止。send 消耗傳送端，若接收端已離開便失敗，此處明確捨棄結果，仍會檢查工作者是否正常結束。
+70     task.await?;   ｜ await 等待 JoinHandle<()> 完成，問號把任務恐慌或取消造成的 JoinError 往上傳。這只等待 worker，未逐一加入所有阻塞工作。
+71     outcome?;   ｜ 檢查第 68 行保留的服務結果。此版 Axum 平順關閉時回 Ok(())，實際綁定失敗則早在第 57 行傳出。
+72     Ok(())   ｜ 以 Ok(()) 作為尾端表達式，向作業系統表示服務模式正常結束。
+73 }   ｜ 關閉非同步入口主體，控制權回到 Tokio 巨集生成的同步入口，執行環境也進入釋放流程。
+開啟資料庫前，命令通過解析了嗎？
+傳一個 1 至 64 字元的 ASCII 字串，用逗號模擬命令列參數分隔，例如 snapshot,003 代表兩個參數。只涵蓋有命令的情形。Rust 抽出 main.rs 第 10–17 行的參數規則，因正式入口沒有公開解析函式，三語都停在查檔之前。通過就印命令和正規化後的序號，若沒有序號則只印命令。未知命令、缺少或多出參數記為 usage，數字格式錯誤或超出 i64 記為 sequence。這兩種反例標籤都是實驗的正常輸出，正式 CLI 則會以失敗狀態離開。這裡不執行升級、開庫或監聽。
+原生路徑和預設值 ｜ Unix 上 os.environ 可透過 surrogateescape 保留無法解碼的位元組，也可在支援的系統使用 os.environb。以 get 指定預設值可保留空字串，使用 or 則會把空字串當成缺值。 ｜ os.LookupEnv 同時回傳字串與是否存在，os.Getenv 單獨使用會把缺值與空字串混在一起。Unix 路徑可由含任意有效檔名位元組的 string 代表。 ｜ 第 6 行用 Option<OsString> 區分未設定與已設定，Path 直接借用其內容。一般命令列參數則用 args，必須能轉成 Unicode。
+命令與數字驗證 ｜ argparse 可用子命令宣告所需參數。type=int 接受的數值範圍和字串形式較寬，若要符合 i64 需另檢查語法與上下限。 ｜ 從 os.Args[1:] 取參數，先檢查切片長度再索引。strconv.ParseInt(text, 10, 64) 回傳 int64 和 error，失敗時應先處理錯誤。 ｜ 第 10–16 行利用 Option、ok_or 和 parse::<i64> 區分缺參數與格式失敗。as_deref 讓同一命令可被多次借用，不用複製字串。
+程序狀態與錯誤輸出 ｜ 可由 main 回傳整數，再用 raise SystemExit(main()) 結束。未處理的例外通常會產生 traceback，預期中的使用錯誤宜單獨格式化到 sys.stderr。 ｜ 可將邏輯放在 run() error 中，讓 defer 完成收尾再於 main 決定是否 os.Exit(1)。直接在 run 中呼叫 os.Exit 會略過尚未執行的 defer。 ｜ 第 5 行用 Result 的 Termination 實作決定程序成功或失敗，Err 以 Debug 顯示。第 31 行先轉文字便於呈現 Display 訊息，但也失去原錯誤型別。
+伺服器與背景工作的停止 ｜ 在支援的事件迴圈可用 add_signal_handler 設定 asyncio.Event，並依序等候伺服器關閉與背景 Task 完成。不同平台的訊號支援需分開處理。 ｜ signal.NotifyContext 可將中斷轉為取消通知。http.Server.Shutdown 可搭配另建的逾時 context 等候收尾，背景 goroutine 則需另用通道或 WaitGroup 協調。 ｜ 第 63–70 行分兩段關閉，先讓 Axum 等待既有連線，再用 oneshot 通知 worker 並等待 JoinHandle。此處只有 Ctrl+C 監聽，沒有另設關閉期限。
+同步操作與執行環境 ｜ 單次 CLI 可直接執行同步 sqlite3。若同一事件迴圈還有其他工作，耗時操作可改交 asyncio.to_thread 並注意連線的執行緒限制。 ｜ 單次 CLI 在 main 同步呼叫 database/sql 即可。服務則常有多個 goroutine 共用連線池，連線上限和關閉都需安排。 ｜ 第 4 行使各種模式都會建立 Tokio 環境。維運命令在啟動 HTTP 前就完成同步工作，線上請求則經 Service::run 移到阻塞執行緒池。
+snapshot,003 ｜ snapshot 3 ｜ 以十進位解讀並移除前導零。
+committed,+12 ｜ committed 12 ｜ 有號整數接受正號，輸出只保留數值。
+audit ｜ audit ｜ 無序號命令且沒有多餘參數。
+sweep,2 ｜ usage ｜ 單批清理不接受序號。
+committed ｜ usage ｜ 缺少必要序號，尚未嘗試解析整數。
+snapshot,-1 ｜ snapshot -1 ｜ 負一能解為 i64，真正執行歷史查詢才會拒絕負數。
+snapshot,1_0 ｜ sequence ｜ 底線不是命令列十進位數字語法的一部分。
+committed,9223372036854775808 ｜ sequence ｜ 比 i64 最大值多一。
+snapshot,no,extra ｜ sequence ｜ 先解析序號，失敗後不再檢查尾端多餘參數。
+serve ｜ usage ｜ 正式程式用無命令表示服務模式，沒有 serve 子命令。
+python3 m10/main.py snapshot,003
+直接用 int 可接受底線，且不自帶 i64 上限。先以 ASCII 數字規則檢查完整字串，再檢查數值上下界。
+Python · 開啟資料庫前，命令通過解析了嗎？架構圖
+CLI 參數 → Python 腳本
+Python 腳本（文字） → parse
+parse（需要序號） → next 與 fullmatch
+parse（分解參數） → 迭代器與 int
+parse（成功或錯誤） → Python 腳本 列印
+Python 腳本 列印 → 標準輸出
+Python · 開啟資料庫前，命令通過解析了嗎？流程圖
+分割參數並辨認命令 → 需要序號？
+需要序號？（是） → 有序號？
+需要序號？（否） → 命令已知？
+有序號？（是） → 能轉為 i64？
+有序號？（否） → usage
+能轉為 i64？（否） → sequence
+能轉為 i64？（是） → 有多餘參數？
+命令已知？（是） → 有多餘參數？
+命令已知？（否） → usage
+有多餘參數？（是） → usage
+有多餘參數？（否） → 組合合法結果
+usage → 入口列印結果
+組合合法結果 → 入口列印結果
+sequence → 入口列印結果
+m10/main.py　｜　逐行導讀
+1 import re   ｜ 匯入標準庫的正規表示式工具，讓 Python 在數值轉換前先套用和 Rust 一致的十進位字串規則。
+2 import sys   ｜ sys.argv 用來讀取唯一一個包含整份模擬命令的參數。
+3    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+4    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+5 def parse(text: str) -> str:   ｜ parse 接收字串，回傳正規化命令或錯誤標籤。型別註記用於說明契約，不會自行驗證格式。
+6     args = iter(text.split(","))   ｜ 以逗號切成欄位，再將串列轉為迭代器。明確指定分隔符能保留空欄位，便於區分有值但為空與根本缺值。
+7     command = next(args)   ｜ 取第一欄當命令。split 使用明確分隔符時至少會產生一欄，因此此處一定能取得字串。
+8     if command in ("snapshot", "committed"):   ｜ 兩個歷史查詢命令共用解析序號的程式，是否有對應資料要到正式查詢時才知道。
+9         seq = next(args, None)   ｜ 嘗試取下一個欄位，若迭代器已經耗盡，以 None 表示缺少引數。
+10         if seq is None:   ｜ 只檢查是否為 None，空字串仍會保留給後面的數字語法檢查。
+11             return "usage"   ｜ 缺少必要引數時先回 usage，函式到此就結束。
+12         if not re.fullmatch(r"[+-]?[0-9]+", seq):   ｜ fullmatch 要求整段文字都符合可選正負號及至少一個 ASCII 數字，藉此排除底線、空白和非 ASCII 數字符號。
+13             return "sequence"   ｜ 若序號欄位存在但格式錯誤，立即回 sequence，尚未查看後面是否還有多餘欄位。
+14         value = int(seq, 10)   ｜ 用十進位轉為 int，正號和前導零都不再保留於數值中。
+15         if not -(2**63) <= value < 2**63:   ｜ Python 整數可超過 64 位元，因此另行檢查 i64 的半開區間，下界可取、上界不可取。
+16             return "sequence"   ｜ 語法正確但數值超界時也記為 sequence，與 Rust 整數解析錯誤一致。
+17         result = f"{command} {value}"   ｜ 先以一個空格組成候選結果，尚須通過第 22 行的參數個數檢查。
+18     elif command in ("audit", "sweep", "upgrade"):   ｜ 另三種命令不讀取序號，迭代位置仍位於命令字之後。
+19         result = command   ｜ 把命令本身保留為候選結果，省去不需要的數值欄位。
+20     else:   ｜ 進入未知命令的拒絕分支。
+21         return "usage"   ｜ 立刻回 usage，任何附加欄位也無法使未知命令變合法。
+22     return result if next(args, None) is None else "usage"   ｜ 嘗試再取一次。只有迭代結束才回候選結果，多一個空欄位也算多餘參數。
+23    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+24    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+25 _, text = sys.argv   ｜ 外層程式只接受一個字串，使用解包檢查參數個數，將它和內層模擬命令的欄位個數分開。
+26 print(parse(text))   ｜ 呼叫 parse 並輸出結果。usage 和 sequence 都是這個實驗用來檢查分支的正常文字。
+go run -buildvcs=false -mod=readonly ./m10 snapshot,003
+先檢查參數總數恰為二會改變錯誤優先順序。先排除缺值，接著 ParseInt，最後再看是否有多餘參數。
+Go · 開啟資料庫前，命令通過解析了嗎？架構圖
+CLI 參數 → Go main
+Go main（文字） → parse
+parse（需要序號） → strconv.ParseInt
+parse（分解參數） → 字串切片與 int64
+parse（成功或錯誤） → Go main 列印
+Go main 列印 → 標準輸出
+Go · 開啟資料庫前，命令通過解析了嗎？流程圖
+分割參數並辨認命令 → 需要序號？
+需要序號？（是） → 有序號？
+需要序號？（否） → 命令已知？
+有序號？（是） → 能轉為 i64？
+有序號？（否） → usage
+能轉為 i64？（否） → sequence
+能轉為 i64？（是） → 有多餘參數？
+命令已知？（是） → 有多餘參數？
+命令已知？（否） → usage
+有多餘參數？（是） → usage
+有多餘參數？（否） → 組合合法結果
+usage → 入口列印結果
+組合合法結果 → 入口列印結果
+sequence → 入口列印結果
+m10/main.go　｜　逐行導讀
+1 package main   ｜ 定義可執行的命令套件，讓解析函式和入口一起編譯。
+2    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+3 import (   ｜ 開始列出組字串、處理參數與解析整數所用的標準庫。
+4 	"fmt"   ｜ fmt 提供產生結果字串的 Sprintf 和寫入標準輸出的 Println。
+5 	"os"   ｜ 透過 os.Args 取得外層唯一的模擬命令字串。
+6 	"strconv"   ｜ strconv 提供可明訂進位和數值位寬的 ParseInt。
+7 	"strings"   ｜ strings 用來將整段輸入拆成內層命令與參數。
+8 )   ｜ 結束匯入區。這個實驗只解析文字，不連接資料庫。
+9    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+10 func parse(text string) string {   ｜ parse 以字串回傳受控判定，讓入口能統一印出成功內容和失敗標籤。
+11 	args := strings.Split(text, ",")   ｜ 以逗號切成 []string，連續逗號或結尾逗號會保留空欄位。此處會取得全部欄位，與逐一取值的迭代器不同。
+12 	command := args[0]   ｜ 指定非空分隔符的 Split 至少會產生一項，可用索引零取得命令字。
+13 	switch command {   ｜ switch 用字串作精確比對，決定是否需要序號及可接受的參數數量。
+14 	case "snapshot", "committed":   ｜ 兩種歷史查詢共用同一個 case，按相同順序檢查缺值、解析失敗和多餘參數。
+15 		if len(args) < 2 {   ｜ 讀取第二欄前先確認存在。此處只查下限，留下多餘參數供稍後判斷。
+16 			return "usage"   ｜ 第二欄缺失時回 usage，不進入整數解析。
+17 		}   ｜ 通過長度檢查，可安全讀取 args[1]，內容仍可能是空字串。
+18 		seq, err := strconv.ParseInt(args[1], 10, 64)   ｜ ParseInt 以十進位解析帶正負號的 64 位元整數，回傳 int64 和 error。負一在這一層是合法值。
+19 		if err != nil {   ｜ 辨認格式錯誤或超出範圍。若超界，不能再把同時回傳的數字當作有效序號。
+20 			return "sequence"   ｜ 以 sequence 表示這個欄位無法轉成 i64，即使後面還有其他引數也優先回報。
+21 		}   ｜ 完成數值檢查，seq 可用於產生正規化結果。
+22 		if len(args) != 2 {   ｜ 此時才要求欄位數正好為二，與正式 Harbor 先解析再檢查剩餘引數的順序相同。
+23 			return "usage"   ｜ 已有合法序號卻又收到其他欄位，回 usage。
+24 		}   ｜ 確認這個歷史命令的名稱、序號與個數均通過。
+25 		return fmt.Sprintf("%s %d", command, seq)   ｜ %s 代入命令名，%d 以十進位寫出整數，輸入中的正號和前導零會消失。
+26 	case "audit", "sweep", "upgrade":   ｜ 另外三種命令共享不含序號的規則。
+27 		if len(args) == 1 {   ｜ 欄位數恰好為一才表示只有命令字，沒有多餘參數。
+28 			return command   ｜ 直接回傳命令本身，保留其小寫拼法。
+29 		}   ｜ 若收到多餘參數則略過返回，交給共同拒絕路徑。
+30 	}   ｜ 結束 switch，走到此處的可能是未知命令或無序號命令附帶了參數。
+31 	return "usage"   ｜ 統一回 usage，避免未處理的輸入看似成功。
+32 }   ｜ 結束純文字解析函式，未建立任何檔案或網路資源。
+33    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+34 func main() {   ｜ 主程式負責檢查實驗本身的叫用方式以及寫出判定。
+35 	if len(os.Args) != 2 {   ｜ 程式名稱和單一模擬命令合計應為兩個外層引數。
+36 		panic("expected one command")   ｜ 外層參數不合約定時直接報錯，與內層命令判定 usage 的處理方式分開。
+37 	}   ｜ 結束外層參數個數檢查，可以安全存取 os.Args[1]。
+38 	if _, err := fmt.Println(parse(os.Args[1])); err != nil {   ｜ 先呼叫 parse，再將結果印為一行。忽略寫入位元組數但保留並檢查輸出錯誤。
+39 		panic(err)   ｜ 寫入失敗就中止，避免把沒有完整輸出的情況當成正常判定。
+40 	}   ｜ 結束輸出錯誤檢查，成功時已寫出一行並附換行。
+41 }   ｜ 入口正常結束。受控的負例也算實驗已成功完成。
+cargo run --locked --quiet --bin m10 -- snapshot,003
+將數字解析寫成 .ok() 會讓格式失敗也變成 None，與無序號命令混淆。用 map_err 和問號保留 sequence 分支。
+Rust · 開啟資料庫前，命令通過解析了嗎？架構圖
+CLI 參數 → Rust main
+Rust main（文字） → parse
+parse（需要序號） → parse::<i64>
+parse（分解參數） → 借用切片與 Option
+parse（成功或錯誤） → Rust main 列印
+Rust main 列印 → 標準輸出
+Rust · 開啟資料庫前，命令通過解析了嗎？流程圖
+分割參數並辨認命令 → 需要序號？
+需要序號？（是） → 有序號？
+需要序號？（否） → 命令已知？
+有序號？（是） → 能轉為 i64？
+有序號？（否） → usage
+能轉為 i64？（否） → sequence
+能轉為 i64？（是） → 有多餘參數？
+命令已知？（是） → 有多餘參數？
+命令已知？（否） → usage
+有多餘參數？（是） → usage
+有多餘參數？（否） → 組合合法結果
+usage → 入口列印結果
+組合合法結果 → 入口列印結果
+sequence → 入口列印結果
+m10/main.rs　｜　逐行導讀
+1 fn parse(text: &str) -> Result<String, &'static str> {   ｜ 抽出純解析函式，輸入借用整段字串。成功持有 String，失敗只借用程式中固定的標籤，因此錯誤可用 &'static str。
+2     let mut args = text.split(',');   ｜ split 依逗號產生逐步取值的迭代器，每個 &str 欄位都借用原字串，不需要另建一份字串向量。
+3     let command = args.next().ok_or("usage")?;   ｜ next 取出第一欄並以 ok_or 接上 Result。這種 split 至少會給一欄，空命令的拒絕實際落在第 10 行。
+4     let through = match command {   ｜ 比對借來的 &str。與正式入口先對 Option<String> 呼叫 as_deref 相比，此實驗的切片已可直接配對字面值。
+5         "snapshot" | "committed" => {   ｜ 用或模式把兩種歷史命令合併，它們都必須再提供一個序號。
+6             let input = args.next().ok_or("usage")?;   ｜ 下一欄若不存在，問號立刻把 usage 傳回。空欄位仍為 Some，會交給第 7 行驗證。
+7             Some(input.parse::<i64>().map_err(|_| "sequence")?)   ｜ 指定有號 64 位元十進位整數，將格式或超界錯誤改為 sequence，再以問號取出成功值並包為 Some。
+8         }   ｜ 結束有序號的分支。負一能通過這裡，歷史查詢的非負限制不在本實驗執行。
+9         "audit" | "sweep" | "upgrade" => None,   ｜ 其餘合法維運命令不取序號。None 與前一支共同推導出 Option<i64>。
+10         _ => return Err("usage"),   ｜ 未知命令直接返回 Err，後面有無序號都不再檢查。
+11     };   ｜ 完成 match，將有無序號的結果綁定到 through。先前失敗的路徑都已經返回。
+12     if args.next().is_some() {   ｜ 再取一次欄位，確認是否超出這個命令需要的參數個數。
+13         return Err("usage");   ｜ 多餘參數即使用空欄位表示仍算 Some，此處回 usage。
+14     }   ｜ 命令文法檢查完成，接下來只整理成功輸出的格式。
+15     Ok(match through {   ｜ 利用 match 決定成功字串，再由外層 Ok 包成函式要求的 Result。
+16         Some(n) => format!("{command} {n}"),   ｜ 取出 i64 並用 format! 產生正規化命令。預設整數格式不保留前導零或明示正號。
+17         None => command.to_owned(),   ｜ 無序號時呼叫 to_owned，讓借用的命令字串成為獨立 String，與第 16 行型別相同。
+18     })   ｜ 關閉 match 和 Ok，沒有分號使整個結果成為函式回傳值。
+19 }   ｜ 結束解析函式。回傳值不含對輸入 text 的借用，呼叫端可獨立使用它。
+20    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+21 fn main() -> Result<(), &'static str> {   ｜ 入口以靜態字串回報外層實驗參數錯誤。這些錯誤才會使程序以失敗狀態結束。
+22     let mut args = std::env::args().skip(1);   ｜ 略過外層程式名稱，逐一讀取真正傳給實驗的參數。
+23     let text = args.next().ok_or("missing command")?;   ｜ 取出唯一模擬命令字串，缺失就以問號傳遞入口錯誤。
+24     if args.next().is_some() {   ｜ 若還能取到參數，表示沒有把模擬命令封裝成單一引數。
+25         return Err("expected one command");   ｜ 回傳外層呼叫錯誤，避免把額外引數遺漏在實驗之外。
+26     }   ｜ 完成外層檢查，內層的命令文法仍待 parse 處理。
+27     println!("{}", parse(&text).unwrap_or_else(str::to_owned));   ｜ 借用 text 執行解析。成功沿用結果，失敗才用 str::to_owned 把錯誤標籤轉為 String，最後統一印成一行。
+28     Ok(())   ｜ 成功完成觀察後回 Ok(())，包含印出 usage 或 sequence 的案例。
+29 }   ｜ 結束入口並釋放輸入字串。實驗到此為止，不執行正式命令的開庫和服務啟動。
+除錯　指定含非 UTF-8 位元組的 Unix 路徑後，工具卻查了工作目錄的預設庫。 ｜ 若把第 6 行改成 std::env::var 並把所有錯誤都當成未設定，無法解為 Unicode 的已設定值也會觸發預設路徑。 ｜ 保留 var_os 和 OsString。tests/cli.rs 的 non_utf8_db_never_falls_back 先放入可用的預設庫，再驗證指定的缺檔會失敗，建立指定庫後才成功。
+除錯　第一次執行 audit 就建立了空庫並顯示平衡。 ｜ 若略過第 18 行並讓維運命令走第 29 行的 Store::open，程式能建立並初始化新庫。僅檢查 is_file 仍無法保護已存在的零位元組檔。 ｜ 維運命令保留第 27 行的 Store::existing，升級另走第 22 行。執行 tests/cli.rs 的 snapshot_and_audit 與 maintenance_never_initializes_empty_files，分別確認缺檔不建立、空檔維持零長度。
+除錯　snapshot 3 的庫存向量和 committed 3 報告內的 stock 不同。 ｜ 第 37 行允許停在多品項交易中的單筆流水，第 34 行只接受已知的完整提交點。舊版升級前的部分正序號甚至無從判定邊界。 ｜ 若要對外呈現完整交易狀態，使用 committed 並一起檢查 requested、through。用 tests/integrity.rs 的 rows_and_commits 和 explicit_upgrade_preserves_old_head 核對切點與舊版限制。
+除錯　輸入 snapshot -1 卻收到資料庫不存在，誤以為解析器接受了非法查詢。 ｜ 第 11 行只檢查是否可解為 i64。負一能通過解析，第 18 行的檔案檢查早於第 37 行的業務範圍檢查。 ｜ 分開測試三種情況。非數字先觸發解析錯誤，負數加缺檔先報 database not found，負數加合法 v2 庫才由歷史查詢拒絕。
+除錯　一次 sweep 成功後，仍有逾期的 Held 訂單。 ｜ 第 51 行只執行一次 Store::sweep，orders.rs 將每批限制在 50 張。第 52 行隨即結束程序。 ｜ 以 51 張已逾期訂單驗證連續兩批分別處理 50、1 張。維運時依需要重跑，或由服務模式的 worker 按週期清理。
+除錯　按下 Ctrl+C 後，仍看到一次 expired 記錄。 ｜ 第 63–68 行先讓 Axum 等待連線結束，第 69 行才發出停止通知。已進入 sweep 的工作者還會等當批完成。 ｜ 檢查收尾順序並保留第 70 行的等待。可在隔離測試中讓一個請求刻意延遲完成，記錄關閉通知、請求結束、worker 返回的先後，勿將訊號到達視為所有工作已停止。
+在全新的暫存目錄用 HARBOR_DB 指向尚不存在的檔案，分別執行 audit extra、snapshot oops、snapshot -1。哪個檢查先失敗？會建立檔案或占用 3100 埠嗎？
+audit extra 在第 15–16 行發現多餘參數。snapshot oops 在第 11 行整數解析失敗。snapshot -1 通過解析，於第 18–19 行因缺檔失敗。三者都應回傳非零程序狀態，沒有到達開檔或綁定步驟。可沿用 tests/cli.rs 的 Command 測試架構，同時檢查 status、stderr 以及 path.exists()。

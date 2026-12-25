@@ -1,0 +1,324 @@
+domain|訂單狀態與輸入驗證|17|為什麼到期當秒可以逾期，卻不能確認？|cargo test --locked --test business deadline_after_restart|到期當秒確認與取消被拒，第一次掃描改一張，第二次為零。
+主冊章號 17
+訂單 o 在 Unix 第 100 秒建立，ttl 為 60，伺服器存下 expires = 160。先看一張仍是 Held 的訂單。第 160 秒傳入 Confirm，第 111 行守衛要求 160 < 160，結果為假，第 114 行回傳 Conflict。接著傳入 Expire，第 110 行的 160 >= 160 成立，得到 Expired，呼叫端才據此歸還預留量。換個情境，若第 159 秒就已成功確認並寫回 Confirmed，第 160 秒重送 Confirm 會走第 113 行，回傳原有的 Confirmed。兩次同在第 160 秒要求確認，差異來自傳入的舊狀態。後者不得再次增加已售量。
+設明細有 n 項，每個鍵最多 L 個位元組。通過長度門檻後，字元檢查至多掃過 O(nL) 個位元組，BTreeSet 插入合計最壞需 O(n log(n+1)) 次字串比較，每次最壞 O(L)。額外空間為 O(n) 個參照與樹節點，無須複製 SKU。這裡 n 至多 32，L 至多 48。限制是在反序列化之後才檢查，不能拿來估算讀取任意 JSON 時的峰值配置。Order::next 只比對兩個小列舉與時間，時間及額外空間皆為 O(1)。
+訂單狀態與輸入驗證架構圖
+API 或 Store（建立單據） → Hold::check
+Hold::check（逐項） → Line::check
+Line::check（品號） → validate_key
+Hold::check（單號） → validate_key
+Hold::check（查重） → BTreeSet
+API 或 Store（動作與時間） → Order::next
+Order::next（轉移） → Status 或 Error
+Hold::check（拒絕輸入） → Status 或 Error
+訂單狀態與輸入驗證流程圖
+狀態、時間、動作 → 仍為 Held？
+仍為 Held？（否） → 與終態相同動作？
+與終態相同動作？（是） → 原狀態
+與終態相同動作？（否） → Conflict
+仍為 Held？（是） → 已到期？
+已到期？（是） → 要求 Expire？
+要求 Expire？（是） → Expired
+要求 Expire？（否） → Conflict
+已到期？（否） → 確認或取消？
+確認或取消？（是） → Confirmed 或 Cancelled
+確認或取消？（否） → Conflict
+../src/domain.rs　｜　逐行導讀
+1–5　辨認模組文件、標準庫集合與衍生巨集的用途
+1 //! 純領域規則。時間一律用 Unix 秒，數量用有號整數搭配範圍檢查。   ｜ //! 為所在模組撰寫文件。Unix 秒是時間單位，i64 也能表達扣庫存的負差額，合法範圍另由程式檢查。
+2 use serde::{Deserialize, Serialize};   ｜ 一次匯入 Serde 的反序列化與序列化名稱。專案啟用 derive 功能，後面能直接在屬性中使用這兩個巨集。
+3 use std::collections::BTreeSet;   ｜ 引入標準庫的有序集合，稍後按 SKU 的字串內容判斷一張訂單內有無重複品項。
+4 use thiserror::Error;   ｜ 引入 thiserror 的衍生巨集 Error。巨集與型別使用不同命名空間，因此下一個列舉也能取名 Error。
+5    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+6–32　讓錯誤具有可比對的變體、對外訊息與可追溯的底層來源
+6 #[derive(Debug, Error)]   ｜ Debug 提供 {:?} 診斷格式。thiserror 依變體屬性產生 Display、std::error::Error 等實作。
+7 pub enum Error {   ｜ 公開錯誤列舉，呼叫端可用模式比對辨識失敗原因，免去解析錯誤訊息的風險。
+8     #[error("v1 database: stop writers, back up, then run harbor upgrade")]   ｜ 這段文字供 Display 顯示 v1 升級前的停寫、備份與指令提示。屬性本身不會執行升級。
+9     Upgrade,   ｜ Upgrade 是無附加資料的變體。開啟已辨識的 v1 資料庫時，普通模式以它要求明確升級。
+10     #[error("unknown pre-upgrade transaction boundary")]   ｜ 為無法辨識舊交易邊界的情況設定專用訊息，讓操作人員區分歷史限制與檔案故障。
+11     UnknownBoundary,   ｜ UnknownBoundary 用於 committed 查詢的正序號小於升級基準時。此區間內缺少逐筆提交紀錄。
+12     #[error("invalid input")]   ｜ 將一般輸入驗證失敗的顯示文字固定為 invalid input，不將使用者原文回顯。
+13     Invalid,   ｜ Invalid 代表參數違反規則，例如數量為零。經 API 的 IntoResponse 會得到 HTTP 422。
+14     #[error("not found")]   ｜ not found 是資源查無時的簡短說明。具體被查詢的鍵由呼叫端掌握。
+15     Missing,   ｜ Missing 表示查詢需要一筆實體卻找不到。建立訂單時查無舊單反而可繼續，故 load 先用 Option 表示。
+16     #[error("insufficient inventory")]   ｜ 為庫存不足指定對外文字，讓同屬 HTTP 409 的錯誤仍可區分。
+17     Shortage,   ｜ Shortage 由預留時的條件更新影響零列觸發。SKU 缺列與可用數不夠都可能走到這裡。
+18     #[error("key reused for different request")]   ｜ 這則訊息指出相同的鍵對應到不同請求，提示呼叫端檢查重試時是否改了資料。
+19     Reused,   ｜ Reused 表示同一單號已綁定不同內容。請求完全相符時允許重送。
+20     #[error("illegal transition or expired hold")]   ｜ 這段文字涵蓋非法狀態轉換與已過期的預留，共用一種對外錯誤。
+21     Conflict,   ｜ Conflict 對應第 114 行的拒絕分支。例如 Held 到期後才要求確認，原訂單不會因此改寫。
+22     #[error("inventory capacity exceeded")]   ｜ 設定超出庫存容量的錯誤文字，供收貨失敗時顯示。
+23     Capacity,   ｜ Capacity 指同一 SKU 的可用、預留和已售數量加上本次收貨超過上限。單行數量越界則是 Invalid。
+24     #[error("busy")]   ｜ busy 是服務暫時無法接單時的簡短訊息，API 也會把特定 SQLite 鎖錯誤映射為同樣文字。
+25     Busy,   ｜ Busy 是 runtime 取不到執行名額時使用的變體，這條路徑尚未執行資料庫工作。
+26     #[error("storage failure")]   ｜ Storage 的 Display 僅寫 storage failure。診斷時仍可經 Debug 或錯誤來源取得底層資訊。
+27     Storage(#[from] rusqlite::Error),   ｜ 元組變體保存 rusqlite::Error。#[from] 產生 From 轉換並標記來源，讓回傳本模組 Result 的函式能直接用 ? 傳遞資料庫錯誤。
+28     #[error("internal failure")]   ｜ 為無法對外細分的內部故障設定通用訊息，避免洩漏儲存資料內容。
+29     Internal,   ｜ Internal 沒有附帶原始錯誤。讀出訂單後若發現 JSON 內單號與主鍵不同，會回傳此值。
+30 }   ｜ 完成 Error 的所有變體。呼叫端可先比對具體變體，再為其餘情況提供共同處理。
+31 pub type Result<T> = std::result::Result<T, Error>;   ｜ 型別別名固定錯誤端為上方的 Error。Result<()> 展開後仍是標準 Result，成功端只攜帶單元值 ()。
+32    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+33–43　用 &str、含端點範圍與短路迭代驗證 ASCII 識別碼
+33 pub fn validate_key(key: &str) -> Result<()> {   ｜ 借用 UTF-8 字串切片檢查各種識別碼。函式只回答是否合法，不保留輸入也不另建字串。
+34     if !(1..=48).contains(&key.len())   ｜ len() 以位元組計數。contains 借用 usize 長度判斷是否落在含兩端的 1 到 48，! 讓越界時條件成立。
+35         || !key   ｜ || 會短路，長度不符便略過右側。這個 ! 否定的是接到第 37 行的整個布林結果。
+36             .bytes()   ｜ bytes() 建立逐一產生 u8 的迭代器，實際取出位元組的工作由下一行的 all 驅動。
+37             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')   ｜ 閉包對每個 b 接受 ASCII 英數、連字號或底線，b'-' 等字面值是 u8。all 遇第一個非法位元組就回傳 false。
+38     {   ｜ 長度與字元條件只要有一項違規就進入這個區塊。空字串已由長度擋下，避免空迭代的 all 回傳 true。
+39         return Err(Error::Invalid);   ｜ return 提早交回 Err(Error::Invalid)，呼叫端可用 ? 繼續向上傳遞。
+40     }   ｜ 錯誤分支到此結束。能繼續往下的鍵已同時通過兩個條件。
+41     Ok(())   ｜ 尾端的 Ok(()) 表示驗證成功。外層是 Result 的建構子，內層是單元值。
+42 }   ｜ 結束 validate_key。呼叫端仍擁有原本的字串，大小寫與內容均未改動。
+43    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+44–59　分開 JSON 結構解碼與 Line 的數量驗證
+44 #[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]   ｜ 為 Line 衍生除錯、複製、雙向序列化與相等比較。PartialEq 逐欄比較 sku 和 qty，Eq 標示相等關係滿足自反性。
+45 #[serde(deny_unknown_fields)]   ｜ deny_unknown_fields 要求反序列化時拒絕未宣告欄位，避免把拼錯的輸入靜默略過。
+46 pub struct Line {   ｜ 定義可公開建構的單一品項。即使資料已成功轉成 Line，數值是否合法仍要呼叫 check。
+47     pub sku: String,   ｜ sku 擁有 String 緩衝區，因此 Line 可在讀取 JSON 的暫存字串釋放後繼續使用。
+48     pub qty: i64,   ｜ qty 使用有號 64 位整數，與 SQLite INTEGER 相配。型別本身仍允許零與負數。
+49 }   ｜ 完成 Line 的兩個欄位。它們也是收貨與訂單明細共用的資料格式。
+50 impl Line {   ｜ 固有實作區塊把品項規則放到 Line 上，呼叫端可寫成 line.check()。
+51     pub fn check(&self) -> Result<()> {   ｜ &self 只借讀品項，成功或失敗後都不會消耗它，方便外層繼續用同一份資料記帳。
+52         validate_key(&self.sku)?;   ｜ &String 可強制轉成 validate_key 需要的 &str。? 遇到 Err 立刻離開 check，成功時解出 ()。
+53         if !(1..=1_000_000).contains(&self.qty) {   ｜ 範圍端點由 qty 推為 i64。底線只提升數字可讀性，1 與 1_000_000 都合法。
+54             return Err(Error::Invalid);   ｜ 數量越界就交回 Invalid，因此收貨與預留共用同一個單行上限。
+55         }   ｜ 關閉數量的拒絕分支。走到下一行時，SKU 與數量皆已合格。
+56         Ok(())   ｜ 用 Ok(()) 向上層傳達此品項可繼續處理，尚未查詢實際庫存。
+57     }   ｜ 結束 Line::check，傳入的共享借用無須延伸到驗證結果。
+58 }   ｜ 結束 Line 的固有實作，接下來將規則組合成整張預留請求。
+59    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+60–72　為 Hold 設定訂單鍵、有效秒數及品項數限制
+60 #[derive(Debug, Clone, Serialize, Deserialize)]   ｜ Hold 可除錯、顯式複製及雙向轉換資料。clone 會複製明細及其字串，傳值移動則移交所有權。
+61 #[serde(deny_unknown_fields)]   ｜ 拒絕 Hold 頂層的未知欄位。每項明細的未知欄位另由第 45 行管理。
+62 pub struct Hold {   ｜ Hold 是建立預留時提交的完整內容，伺服器之後才會補上到期時刻與狀態。
+63     pub id: String,   ｜ id 是呼叫端提供、由請求持有的訂單鍵，後續用來辨識重送。
+64     pub ttl: i64,   ｜ ttl 以秒表示預留可持續多久。建立新訂單時才把它加到取得寫鎖後的時間。
+65     pub lines: Vec<Line>,   ｜ Vec<Line> 擁有各個品項並保留輸入順序，容器允許空列與重複 SKU，兩者稍後檢查。
+66 }   ｜ 完成 Hold 欄位宣告。相同 id 能否再用，還要比對既有訂單的內容。
+67 impl Hold {   ｜ 開始 Hold 的固有實作，集中檢查跨品項規則。
+68     pub fn check(&self) -> Result<()> {   ｜ 以共享借用驗證請求，方法不會對 lines 排序，排序交給取得所有權的 Store::hold。
+69         validate_key(&self.id)?;   ｜ 先驗證訂單鍵，? 可在建立集合或逐項檢查前直接回報無效 id。
+70         if !(1..=86400).contains(&self.ttl) || !(1..=32).contains(&self.lines.len()) {   ｜ ttl 須在 1 到 86400 秒內，明細須有 1 到 32 項。前者按 i64 比較，後者按 Vec::len 的 usize 比較。
+71             return Err(Error::Invalid);   ｜ 任一數值越界就回傳 Invalid，避免在這個檢查中遍歷過大的明細陣列。
+72         }   ｜ 結束整張請求的範圍檢查，後面至多檢查 32 項。
+73–82　借用明細中的字串判重，追蹤錯誤如何提早結束迴圈
+73         let mut keys = BTreeSet::new();   ｜ 先建空的可變集合。第 76 行插入 &l.sku，編譯器據此推導 keys 為 BTreeSet<&String>。
+74         for l in &self.lines {   ｜ for 對 &Vec<Line> 取共享迭代器，l 的型別是 &Line，原向量仍屬於 self。
+75             l.check()?;   ｜ 呼叫第 51 行的單項驗證。SKU 或數量不合法便傳回錯誤，該項不會進入集合。
+76             if !keys.insert(&l.sku) {   ｜ insert 按字串內容排序與判重。首次插入回傳 true，相同內容再次出現回傳 false，即使兩個 String 位址不同也一樣。
+77                 return Err(Error::Invalid);   ｜ 同一 SKU 重複出現便拒絕整張請求，數量是否相同都不影響判斷。
+78             }   ｜ 結束重複項拒絕分支。走到此處代表本輪集合多了一個新鍵。
+79         }   ｜ 進到下一個品項，集合仍保留前面各個 SKU 的借用，可抓出間隔多行的重複。
+80         Ok(())   ｜ 所有明細都有效且 SKU 互異才交回 Ok(())。庫存是否充足留待交易內確認。
+81     }   ｜ 離開 Hold::check 時區域集合釋放節點，SKU 的 String 仍由各自的 Line 持有。
+82 }   ｜ 結束 Hold 的固有實作。外層接著可取得明細的可變借用來排序。
+83–97　用不同列舉表達狀態和動作，對照 Serde 名稱
+83 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]   ｜ Status 可按值複製及比較，也能雙向轉成資料格式。複製這個無資料列舉不必複製整張訂單。
+84 #[serde(rename_all = "snake_case")]   ｜ Serde 將變體名稱轉為 snake_case，例如 Confirmed 對應 JSON 字串 "confirmed"。資料庫字串仍由 orders.rs 自行對照。
+85 pub enum Status {   ｜ Status 表示訂單目前所處的狀態。封閉的變體集合可用於 match 分派。
+86     Held,   ｜ Held 代表庫存已預留。即使時間到期，直到執行狀態轉換前，已儲存的值仍可能是 Held。
+87     Confirmed,   ｜ Confirmed 表示已把預留數轉到已售，後續只接受相同的確認動作重送。
+88     Cancelled,   ｜ Cancelled 表示在期限前取消，預留數已歸還可用庫存。
+89     Expired,   ｜ Expired 表示已完成到期處理，庫存回補方式與取消相同，但流水種類不同。
+90 }   ｜ 結束四種狀態的宣告。允許哪些狀態互轉由第 109 行起的判斷決定。
+91 #[derive(Debug, Clone, Copy, Deserialize)]   ｜ Action 衍生 Copy、Clone、Debug 與 Deserialize，供路徑參數解碼和按值傳遞。此處未衍生 Serialize。
+92 #[serde(rename_all = "snake_case")]   ｜ 指定路徑中的動作用 snake_case，例如 cancel 解碼為 Action::Cancel。
+93 pub enum Action {   ｜ Action 描述欲執行的命令，型別上與儲存在訂單內的 Status 分開。
+94     Confirm,   ｜ Confirm 請求把預留轉成銷售，能否執行取決於當前狀態與時間。
+95     Cancel,   ｜ Cancel 請求在截止前解除預留，成功會得到 Cancelled。
+96     Expire,   ｜ Expire 供掃描器或顯式請求處理已到期的訂單，時間尚早的 Held 會被拒絕。
+97 }   ｜ 結束動作列舉。新增預留走 Store::hold，所以這裡只列出既有訂單的三項操作。
+98–108　區分相對秒數與絕對期限，設計只讀的狀態查詢
+98 #[derive(Debug, Clone, Serialize, Deserialize)]   ｜ Order 可用 Debug 顯示，也能複製與雙向序列化。複製時主要成本來自內含的 Hold。
+99 pub struct Order {   ｜ Order 把原請求和伺服器決定的兩項結果組成一個可回傳的值。
+100     pub request: Hold,   ｜ request 擁有 Hold。保存內容可讓日後重試比對明細與 ttl，也可用於釋放各 SKU 的預留數。
+101     pub expires: i64,   ｜ expires 是絕對 Unix 秒。比較 now 時直接使用已存期限，重送不會重新起算。
+102     pub status: Status,   ｜ status 的型別是 Status，讀者可直接比對列舉變體，避免在規則內反覆解析字串。
+103 }   ｜ 完成訂單結構。欄位皆公開，手工建構測試值時須自行確保請求與時間合理。
+104 impl Order {   ｜ 將計算下一狀態的方法綁在 Order 上，測試時只要準備訂單和時間即可呼叫。
+105     /// 回傳相同狀態表示重送，呼叫端不得再記帳。   ｜ /// 是下一個方法的文件註解。它要求呼叫端在新舊狀態相同時略過庫存更新與流水寫入。
+106     pub fn next(&self, action: Action, now: i64) -> Result<Status> {   ｜ next 以 &self 讀取訂單，按值接收動作與當前 Unix 秒。成功只回傳 Status，原物件保持不變。
+107         use Action::*;   ｜ 在方法內引入 Action 的所有變體名稱，接下來可直接寫 Confirm 等模式。
+108         use Status::*;   ｜ 同樣引入 Status 的變體。兩組名稱沒有衝突，可在元組裡並列目前狀態和命令。
+109–117　依元組模式和時間守衛判定轉換、重送或衝突
+109         match (self.status, action) {   ｜ 把狀態和動作配成元組，依序嘗試各個模式與守衛。Status 是 Copy，能從借來的訂單讀出值。
+110             (Held, Expire) if now >= self.expires => Ok(Expired),   ｜ Held 搭配 Expire 必須滿足 now 大於或等於 expires。恰好截止的那一秒已允許轉成 Expired。
+111             (Held, Confirm) if now < self.expires => Ok(Confirmed),   ｜ Held 搭配 Confirm 僅在嚴格早於截止時刻時成功。守衛為假會繼續嘗試後面的分支。
+112             (Held, Cancel) if now < self.expires => Ok(Cancelled),   ｜ Held 搭配 Cancel 使用同一個嚴格小於條件，逾時後只能走到期處理。
+113             (Confirmed, Confirm) | (Cancelled, Cancel) | (Expired, Expire) => Ok(self.status),   ｜ | 串接三個可替代的元組模式。終態收到對應的重送時直接回傳原狀態，這條分支沒有時間守衛。
+114             _ => Err(Error::Conflict),   ｜ 萬用模式接住其他組合和所有守衛失敗的情況，回傳 Conflict。例如已取消的訂單不能改為已確認。
+115         }   ｜ match 是方法的尾端運算式，選中的分支直接決定要回傳的 Result<Status>。
+116     }   ｜ 結束 Order::next，取得 Ok 的呼叫端仍要比較新舊狀態才能決定是否記帳。
+117 }   ｜ 結束 Order 的規則實作，沒有在此開交易或讀系統時鐘。
+118–124　解讀單一品項在某一時點的三種庫存餘額
+118 #[derive(Debug, Serialize, Deserialize)]   ｜ Inventory 衍生 Debug 及雙向 Serde 轉換，便於呈現或讀回某一時點的數量。
+119 pub struct Inventory {   ｜ 這個公開結構表示單個 SKU 的庫存餘額，既可來自現況查詢，也可從歷史流水累計。
+120     pub sku: String,   ｜ sku 擁有品項識別字串，查詢結果能在資料庫連線釋放後繼續使用。
+121     pub available: i64,   ｜ available 是當下仍可預留的件數。新預留成功會使它減少。
+122     pub held: i64,   ｜ held 是尚未轉售或釋放的預留總數，可同時包含多張訂單。
+123     pub sold: i64,   ｜ sold 是累計已售數量。確認時增加，仍計入同品項的收貨容量上限。
+124 }   ｜ 完成餘額結構。i64 能表示負數，現況表靠 SQLite CHECK 約束，歷史重建另檢查累加結果。
+125–135　以流水序號排列各次差額，分辨事件與餘額
+125 #[derive(Debug, Serialize)]   ｜ Movement 只衍生 Debug 與 Serialize，支援診斷和事件輸出，這裡沒有提供 Serde 反序列化實作。
+126 pub struct Movement {   ｜ Movement 描述一筆流水。下方三個和 Inventory 同名的數量欄位，語意都是本次增減量。
+127     pub seq: i64,   ｜ seq 是流水的整數序號，可當分頁游標。一筆交易可能新增多個序號，完整提交的尾端另行記錄。
+128     pub reference: String,   ｜ reference 持有來源單號，需配合 kind 判斷它來自收貨單或訂單。
+129     pub kind: String,   ｜ kind 存入字串以涵蓋 receive 以及四種訂單事件，資料表以 CHECK 約束允許的值。
+130     pub sku: String,   ｜ sku 指出這筆增減屬於哪個品項。多品項訂單的每次轉換會分別寫入多筆流水。
+131     pub available: i64,   ｜ available 對應資料表的 da，預留 3 件會記成 -3，取消則記成 3。
+132     pub held: i64,   ｜ held 對應 dh，初次預留為正，確認、取消或到期時為負。
+133     pub sold: i64,   ｜ sold 對應 ds，確認 3 件時為 3，單純釋放預留則為 0。
+134     pub at: i64,   ｜ at 記錄交易採用的 Unix 秒，同一秒可能有多筆事件。要按流水順序重播請使用 seq。
+135 }   ｜ 結束單筆 Movement 的定義。按 SKU 分組後依序累加三項差額，即可重建指定序號的庫存。
+預留到期那一秒能否確認訂單
+單一參數為 confirm@NNN 或 expire@NNN，NNN 是 100 至 999 的三位 ASCII 十進位 Unix 秒。每次都從同一張狀態為 Held、期限為第 160 秒的訂單開始。Python 與 Go 只實作這兩個動作的時間守衛。Rust 直接呼叫 Harbor 的 Order::next。三者都只判斷候選狀態，不寫資料庫。Conflict 是正常的業務結果，格式錯誤才以非零狀態離開。
+識別碼長度與字元 ｜ len(str) 計 Unicode 碼點，str.isalnum() 也接受中文。可用 re.fullmatch(r'[A-Za-z0-9_-]{1,48}', key) 同時限制字元和長度。 ｜ len(s) 計位元組，string 可含無效 UTF-8。先驗長度再以 s[i] 逐位元組比對 ASCII，可直接拒絕其他值。 ｜ &str 保證 UTF-8 有效。len() 計位元組，bytes().all(...) 只讀既有資料，遇非法位元組即停止，沒有為檢查另建字串。
+從 JSON 到合法數量 ｜ json.loads 產生 dict，標註 qty: int 不會執行驗證。Python int 可超過 i64，且 bool 是 int 子類，可用 type(qty) is int 再檢查範圍。 ｜ json.Decoder 可呼叫 DisallowUnknownFields()，解到 int64 會拒絕溢位。缺欄位時新 struct 的數值仍為零，需要另驗或用指標區分。 ｜ 衍生 Deserialize 會檢查 Line 必要欄位與 i64 型別。deny_unknown_fields 管多餘欄位，check 再驗 1 到 1_000_000。自行建構公開欄位時也要做這步。
+保留明細並檢查重複 ｜ 用 seen = set()、sku in seen 與 seen.add(sku) 判重。集合保留字串物件的參照，add 的回傳值是 None。 ｜ 用 map[string]struct{} 和 _, ok := seen[sku] 查重，寫入前要初始化 map。字串鍵依內容相等，需分開查詢與寫入。 ｜ BTreeSet<&String>::insert 一次回報是否新增。集合存的是借來的鍵，編譯器保證借用有效。比對按內容排序，有對數次比較的成本。
+狀態、命令與可變性 ｜ 可分別定義兩個 Enum，再以 match (status, action) 和 if 守衛處理期限。傳入訂單物件後，普通方法仍能改寫屬性。 ｜ 可為 Status 和 Action 各自定義具名字串型別與常數，用 switch 判斷。未列出的字串值仍可存在，值接收器複製 struct 時內含 slice 可能共享底層陣列。 ｜ Status 與 Action 各有固定變體，按值複製成本小。next 借讀訂單，只回傳候選狀態。尾端的 _ 也會接住日後新增的組合，擴充時需更新測試。
+錯誤傳遞 ｜ 可定義 Invalid、Conflict 等例外子類，底層錯誤用 raise StorageError() from exc 保留原因。呼叫端靠 try 和 except 選擇捕捉。 ｜ 用 (Status, error) 回傳，可用 fmt.Errorf 與 %w 包裝，再以 errors.Is 或 errors.As 辨識。呼叫端要先檢查 err 才採用成功值。 ｜ Result<Status> 以 Ok 或 Err 擇一攜帶資料。? 會提早回傳並在需要時透過 From 轉換錯誤。第 27 行保留來源，手動映射到 Internal 時會捨棄細節。
+confirm@159 ｜ Confirmed ｜ 截止前一秒仍符合確認的嚴格小於條件。
+confirm@160 ｜ Conflict ｜ 現在與期限相等，確認的時間守衛失敗。
+expire@159 ｜ Conflict ｜ 離截止還有一秒，不能提早歸還預留。
+expire@160 ｜ Expired ｜ 到期條件含等號，第 160 秒正好可以釋放。
+confirm@100 ｜ Confirmed ｜ 區間下限為有效輸入，此刻早於期限。
+expire@999 ｜ Expired ｜ 即使逾時許久，仍處於 Held 的訂單可以執行到期轉換。
+python3 m02/main.py confirm@159
+在 case 中寫裸名 confirm 會成為名稱捕捉模式。用引號包住動作字串，並在 if 守衛中比較時間。
+Python · 預留到期那一秒能否確認訂單架構圖
+CLI 參數 → Python 腳本
+Python 腳本（使用） → match 與 if 守衛
+match 與 if 守衛（資料） → 動作字串與 int 秒數
+match 與 if 守衛（處理結果） → Python 腳本 · 判讀狀態或衝突
+Python 腳本 · 判讀狀態或衝突（列印） → 標準輸出
+Python · 預留到期那一秒能否確認訂單流程圖
+讀入動作與目前秒數 / match 與 if 守衛 → 確認且早於 160 秒，或到期動作且至少 160 秒？
+確認且早於 160 秒，或到期動作且至少 160 秒？（是） → 得到確認或到期狀態
+確認且早於 160 秒，或到期動作且至少 160 秒？（否） → 拒絕轉換並回報衝突
+得到確認或到期狀態 → 印出狀態或 Conflict
+拒絕轉換並回報衝突 → 印出狀態或 Conflict
+m02/main.py　｜　逐行導讀
+1 import re   ｜ 載入標準庫 re，將允許的動作與三位數時間合在一個完整比對規則裡。
+2 import sys   ｜ 從 sys 讀命令列。sys.argv[0] 是腳本位置，真正的輸入在索引 1。
+3    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+4 if len(sys.argv) != 2:   ｜ 連腳本名共需兩個元素，先檢查長度就能明確拒絕缺參數或多參數。
+5     raise SystemExit("expected one action@time")   ｜ 以帶有說明文字的 SystemExit 非零離開，避免把命令列錯誤混入業務輸出。
+6 command = re.fullmatch(r"(confirm|expire)@([1-9][0-9]{2})", sys.argv[1])   ｜ fullmatch 要求整串符合規則。第一組是兩個可選的動作，第二組限定首位為 1 至 9，後面恰有兩位 ASCII 數字。
+7 if command is None:   ｜ 比對失敗會得到 None。明確檢查後才可安全呼叫 groups()。
+8     raise SystemExit("expected confirm@NNN or expire@NNN, 100..999")   ｜ 格式錯誤就報告接受的名稱和秒數範圍，此時尚未判斷能否轉換。
+9 action, seconds = command.groups()   ｜ 兩個捕捉群組依出現順序拆給 action 與 seconds，兩者仍是 str。
+10 now = int(seconds)   ｜ 將秒數轉為 Python 整數。這個範圍也能由 Go 和 Rust 的有號 64 位整數完整表示。
+11 expires = 160   ｜ 固定絕對到期時刻為 Unix 第 160 秒，等同於第 100 秒預留 60 秒。
+12 match action:   ｜ match 比對動作字串。實驗已固定初態為 Held，所以只需進一步判斷時間。
+13     case "confirm" if now < expires:   ｜ 帶引號的字串模式先驗名稱，接著 if 守衛檢查是否嚴格早於期限。守衛不符會繼續嘗試後面的 case。
+14         print("Confirmed")   ｜ 確認條件成立就印出候選狀態，Python 的 match 不會接著執行下一個分支。
+15     case "expire" if now >= expires:   ｜ expire 使用含等號的比較，第 160 秒起才可以處理到期。
+16         print("Expired")   ｜ 印出到期狀態。實驗只輸出判斷，不會在背景釋放真實庫存。
+17     case _:   ｜ 萬用模式接住前兩個守衛都沒有成功的情況，動作名稱錯誤已在第 7 行排除。
+18         print("Conflict")   ｜ 把太晚確認與太早到期都輸出為 Conflict。這是可觀察的業務結果，程式正常結束。
+go run -buildvcs=false -mod=readonly ./m02 confirm@159
+switch 的 default 也會接到未知動作。先檢查 strings.Cut 的 ok 與允許的名稱，才能把 Conflict 限於時間衝突。
+Go · 預留到期那一秒能否確認訂單架構圖
+CLI 參數 → Go main
+Go main（使用） → switch 與 &&
+switch 與 &&（資料） → string 與 int64
+switch 與 &&（處理結果） → Go main · 判讀狀態或衝突
+Go main · 判讀狀態或衝突（列印） → 標準輸出
+Go · 預留到期那一秒能否確認訂單流程圖
+讀入動作與目前秒數 / switch 與 && → 確認且早於 160 秒，或到期動作且至少 160 秒？
+確認且早於 160 秒，或到期動作且至少 160 秒？（是） → 得到確認或到期狀態
+確認且早於 160 秒，或到期動作且至少 160 秒？（否） → 拒絕轉換並回報衝突
+得到確認或到期狀態 → 印出狀態或 Conflict
+拒絕轉換並回報衝突 → 印出狀態或 Conflict
+m02/main.go　｜　逐行導讀
+1 package main   ｜ main 套件中的 main 函式是可執行程式入口。
+2    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+3 import (   ｜ 集中匯入處理輸入、輸出與轉型的四個標準庫套件。
+4 	"fmt"   ｜ fmt.Println 會印出一個狀態名稱並補上換行。
+5 	"os"   ｜ os.Args 以字串切片保存程式名稱和命令列參數。
+6 	"strconv"   ｜ strconv.ParseInt 可指定十進位及 64 位有號範圍，失敗時帶回 error。
+7 	"strings"   ｜ strings.Cut 負責從第一個 @ 切出名稱與秒數。
+8 )   ｜ 匯入清單到此結束，後面直接使用套件限定名稱。
+9    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+10 func main() {   ｜ 執行入口使用同步流程，每次呼叫都從同一張預留中的訂單開始。
+11 	if len(os.Args) != 2 {   ｜ os.Args[0] 是程式本身。長度必須恰為 2，才能取得唯一的業務參數。
+12 		panic("expected one action@time")   ｜ 這支命令列範例以 panic 明確標示用法錯誤，程式會以非零狀態結束。
+13 	}   ｜ 結束參數個數檢查，後續取索引 1 不會越界。
+14 	action, seconds, ok := strings.Cut(os.Args[1], "@")   ｜ Cut 同時傳回分隔符前後兩個字串，以及是否找到分隔符的布林值 ok。
+15 	if !ok || (action != "confirm" && action != "expire") {   ｜ 沒有分隔符，或動作同時不等於兩個允許名稱，都視為用法錯誤。
+16 		panic("expected confirm@NNN or expire@NNN")   ｜ 提示可接受的動作拼法，避免未知名稱被當成時間衝突。
+17 	}   ｜ 動作檢查完成，以下只需驗證分隔符後方的秒數。
+18 	now, err := strconv.ParseInt(seconds, 10, 64)   ｜ 指定基數 10 與位元寬度 64，now 型別為 int64，err 表示語法錯誤或溢位。
+19 	if err != nil || len(seconds) != 3 || now < 100 || now > 999 {   ｜ 先檢查錯誤，再驗原字串為三個位元組、值落在 100 至 999。這也排除多餘前導零與正號。
+20 		panic("expected 100..999")   ｜ 時間不符文法時報錯，避免把解析失敗的回傳數值當成有效時間。
+21 	}   ｜ 結束時間檢查。現在可以用整數比較截止邊界。
+22 	const expires = 160   ｜ 未定型常數 160 可直接與 int64 的 now 比較，代表固定的絕對期限。
+23 	switch {   ｜ 沒有切換運算式的 switch 相當於判斷各 case 是否為 true，依順序選第一個成立的條件。
+24 	case action == "confirm" && now < expires:   ｜ 用 && 同時要求確認動作和現在早於期限，相等時無法通過。
+25 		fmt.Println("Confirmed")   ｜ 成功時輸出 Confirmed。Go 預設不會繼續執行下一個 case。
+26 	case action == "expire" && now >= expires:   ｜ 到期動作使用大於或等於，讓截止秒恰好落在可到期的區間。
+27 		fmt.Println("Expired")   ｜ 印出 Expired，這裡只模擬轉換結果，未開啟交易。
+28 	default:   ｜ 已通過輸入驗證卻沒有合法轉換的情況會走 default。
+29 		fmt.Println("Conflict")   ｜ 印出 Conflict 並正常結束，供測試區分業務拒絕與輸入錯誤。
+30 	}   ｜ 結束 switch，所有合法輸入都恰好印出一行。
+31 }   ｜ main 返回，這次判斷不會影響下次呼叫的初始狀態。
+cargo run --locked --quiet --bin m02 -- confirm@159
+Order::next 只讀取 &self。取得 Ok(Confirmed) 後原物件仍是 Held，真實異動還須由 Store::change 在交易中完成。
+Rust · 預留到期那一秒能否確認訂單架構圖
+CLI 參數 → Rust main
+Rust main（呼叫） → Order::next
+Order 與 Action（資料） → Order::next
+Order::next（Result<Status>） → Rust main · 判讀狀態或衝突
+Rust main · 判讀狀態或衝突（列印） → 標準輸出
+harbor 函式庫（提供） → Order::next
+Rust · 預留到期那一秒能否確認訂單流程圖
+讀入動作與目前秒數 / Order::next → 確認且早於 160 秒，或到期動作且至少 160 秒？
+確認且早於 160 秒，或到期動作且至少 160 秒？（是） → 得到確認或到期狀態
+確認且早於 160 秒，或到期動作且至少 160 秒？（否） → 拒絕轉換並回報衝突
+得到確認或到期狀態 → 印出狀態或 Conflict
+拒絕轉換並回報衝突 → 印出狀態或 Conflict
+m02/main.rs　｜　逐行導讀
+1 use harbor::domain::{Action, Error, Hold, Line, Order, Status};   ｜ 只引入 Harbor 領域模型所需的六個名稱，保留標準庫預載的雙參數 Result 供 main 使用。
+2 fn main() -> Result<(), Box<dyn std::error::Error>> {   ｜ main 成功時回傳 ()，不同來源的格式、解析及領域錯誤可經 ? 或 into() 轉為裝箱的錯誤物件。
+3     let mut args = std::env::args().skip(1);   ｜ skip(1) 略過執行檔名。迭代器 next 會推進內部狀態，因此繫結為 mut。
+4     let input = args.next().ok_or("expected one action@time")?;   ｜ next 取得 Option<String>。若第一個參數不存在，ok_or 和 ? 會讓 main 回傳錯誤。
+5     if args.next().is_some() {   ｜ 再取一次值，只要還有元素就表示輸入不只一個。
+6         return Err("too many arguments".into());   ｜ 把用法錯誤轉成 main 宣告的錯誤型別並提前結束。
+7     }   ｜ 完成參數數量檢查，唯一字串的所有權留在 input。
+8     let (name, seconds) = input.split_once('@').ok_or("expected action@time")?;   ｜ split_once 在第一個 @ 拆出兩段 &str，直接借用 input。缺分隔符時由 ok_or 與 ? 提早離開。
+9     let action = match name {   ｜ 將外部的字串名稱轉成領域 API 接受的 Action，讓下游只處理已知動作。
+10         "confirm" => Action::Confirm,   ｜ 對應確認命令的列舉變體，實際時間判斷交給第 30 行。
+11         "expire" => Action::Expire,   ｜ 對應到期命令的列舉變體，尚未改寫訂單或庫存。
+12         _ => return Err("expected confirm or expire".into()),   ｜ 本實驗只接受兩個動作，包含正式 API 支援的 cancel 在內，其餘名稱都當使用錯誤。
+13     };   ｜ match 成功後將其中一個 Action 綁定到 action，無須再比較字串。
+14     let now: i64 = seconds.parse()?;   ｜ 左側的 i64 型別引導 parse 選定整數解析器。? 將格式或越界錯誤傳出 main。
+15     if seconds.len() != 3 || !(100..=999).contains(&now) {   ｜ 除了數值在 100 至 999 之間，原始字串還須恰為三個位元組，排除加號和額外前導零。
+16         return Err("expected 100..999".into());   ｜ 格式錯誤時回傳 Err，與第 32 行正常輸出的 Conflict 分開。
+17     }   ｜ 完成參數檢查。之後直接以合法的動作和秒數呼叫領域規則。
+18     let order = Order {   ｜ 建立一個自有 Order 範例，不必為了檢驗狀態規則啟動伺服器或建立資料庫。
+19         request: Hold {   ｜ 在 request 欄位內嵌完整 Hold，重現已預留一件 A 的訂單。
+20             id: "o".into(),   ｜ 依 id 的 String 欄位型別，into() 把靜態字串切片轉成自有字串。
+21             ttl: 60,   ｜ 有效期間為 60 秒。第 27 行另填絕對期限，next 會直接讀取那個欄位。
+22             lines: vec![Line {   ｜ vec! 建立一個元素的 Vec<Line>，明細資料由這張請求持有。
+23                 sku: "A".into(),   ｜ 建立品項識別碼 A 的自有 String。
+24                 qty: 1,   ｜ 單項數量為 1，由 Line 的欄位推導整數型別為 i64。
+25             }],   ｜ 收合第一個品項與向量，明細成功放入 Hold。
+26         },   ｜ 結束 Hold 建構，整個請求成為 Order 的一部分。
+27         expires: 160,   ｜ 固定期限為 Unix 第 160 秒，相當於假設建單時間是第 100 秒。
+28         status: Status::Held,   ｜ 每次都從 Held 開始，因此不會走終態重送的分支。
+29     };   ｜ 完成不可變訂單。建構結構本身不會執行 Hold::check，這裡已提供一組合法欄位。
+30     match order.next(action, now) {   ｜ 直接呼叫正式 Order::next，借讀訂單並取得領域 Result<Status>，用 match 分離成功與失敗。
+31         Ok(status) => println!("{status:?}"),   ｜ 成功時以 Debug 格式印出列舉名稱，得到 Confirmed 或 Expired。Serde 的小寫名稱不參與格式化。
+32         Err(Error::Conflict) => println!("Conflict"),   ｜ 只有領域錯誤 Conflict 會作為正常判斷結果印出，供讀者觀察守衛失敗。
+33         Err(other) => return Err(other.into()),   ｜ 其餘意外錯誤保留原值並裝箱傳出，避免錯報為期限衝突。
+34     }   ｜ 結束結果分派。能繼續到下一行的路徑都已印出一行。
+35     Ok(())   ｜ 交回 Ok(())，讓合法輸入在成功轉換與業務衝突兩種情況下都正常退出。
+36 }   ｜ main 結束，區域的訂單、向量和字串隨作用域釋放。
+除錯　空鍵意外通過，或中文鍵在不同語言得到不同結果 ｜ 只保留第 37 行的 all 時，空迭代器會回傳 true。只用 Unicode 英數判斷也會放行 ASCII 以外的字元。 ｜ 保留第 34 行的長度下限與第 37 行的 ASCII 白名單。執行 cargo test --test business input_boundaries，另試 A-1_ 應成功，空字串與中文應失敗。
+除錯　兩次 HTTP 422，客戶端只有一次能解析成 JSON ｜ 第 45 行的 deny_unknown_fields 在 Axum 解碼 Json<Line> 時就能拒絕 extra。數量 0 可解碼為 i64，直到第 53 行才被領域規則拒絕。 ｜ 依 Content-Type 處理回應。執行 cargo test --test http distinguish_two_422_responses，核對額外欄位得到 text/plain，零數量得到 application/json，兩次都沒有建庫存列。
+除錯　兩個相同 SKU 配不同數量，整張請求仍被拒絕 ｜ 第 76 行集合僅存 &String，依字串內容相等與否判重。數量、配置位址和明細是否相鄰都不影響結果。 ｜ 每個 SKU 只提交一行。若上游要合併，先檢查各值與加總上限。把 A×1、B×1、A×2 交給 Hold::check 應得 Invalid，改為 A×3、B×1 則可通過。
+除錯　到期秒無法確認，但讀取訂單仍顯示 held ｜ 第 110 至 112 行以 now < expires 判斷可否確認或取消。第 106 行借用 &self，判斷與查詢都沒有寫入狀態的副作用。 ｜ 讓 change 收到 Expire 或呼叫 sweep 完成轉換。用 deadline_after_restart 核對到期秒的 Confirm 和 Cancel 都失敗，兩次掃描分別處理 1 張和 0 張。
+除錯　收到兩次確認成功就把已售數增加兩次 ｜ 第 113 行在終態重送相同動作時也給 Ok，且不檢查期限。成功結果本身無法區分首次與重送。 ｜ 照 orders.rs 第 35 至 37 行先比較新舊狀態。執行 canonical_retry_and_confirmation，兩次確認後 A 仍只賣出 2 件，B 只賣出 5 件。
+除錯　回放流水後，可用庫存出現負值 ｜ 把第 131 至 133 行的單次差額直接覆蓋到第 121 至 123 行的餘額。預留事件的 available 合法值可以是負數。 ｜ 按 seq 依 SKU 逐項 checked_add 並驗證結果非負。收貨 10 再預留 3 的兩筆差額相加應為 (7,3,0)，可用 Store::snapshot 與 stock 交叉檢查。
+同一個 Held 訂單的 expires 為 160。先呼叫 next(Confirm, 159)，再對原物件呼叫 next(Expire, 160)，兩次會得到什麼？若先寫回第一次的結果，第二次又如何？
+不寫回時，依序得到 Ok(Confirmed) 和 Ok(Expired)。第 106 行只借讀，第二次仍然看到 Held。若先以可變訂單把第一次取得的狀態寫回 status，第二次的 (Confirmed, Expire) 不符合第 113 行，改走第 114 行得到 Err(Error::Conflict)。

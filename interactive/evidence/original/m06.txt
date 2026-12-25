@@ -1,0 +1,362 @@
+orders|原子預約、結案與清理|21|第二項缺貨時，第一項的扣減和流水會怎樣？|cargo test --locked --test business rollback_all_lines|A 回到 10，查無該訂單，只有原本的收貨流水。
+主冊章號 21
+假設目前只收過 A 共 10 件，流水最大序號為 1，B 尚未建檔。第 100 秒提交 o，ttl 為 60，輸入順序為 B×1、A×4。第 71 行把 A 排到前面，第 73 行查無舊單，第 79 行算出期限 160。第 83 至 90 行先使 A 在交易內成為 (6,4,0)，並寫入差額 (-4,4,0)。輪到 B 時，UPDATE 合法執行卻更新零列，第 88 行從閉包回傳 Shortage。db.rs 第 122 行的 ? 使未提交交易離開作用域並回滾，後續 INSERT 訂單與提交邊界都沒執行。再次查詢 A 是 (10,0,0)，order 會回 Missing，流水仍只有序號 1。可對照 rollback_all_lines 的三項斷言。
+令 n 是品項數，L 是最長 SKU 的位元組數。鎖外排序最壞有 O(n log n) 次字串比較，每次最多 O(L)，以原向量排序。新單在交易內對每項各做一次庫存更新及一次流水新增，另有舊單查詢、訂單寫入與提交管理。重送可省去逐項寫入，仍要取得寫入權及解碼舊請求。sweep 的 due 索引配合篩選與排序，先存最多 50 個自有單號，再逐張載入。全為合法 32 項訂單時，一批最多處理 1600 項。單一寫交易越長，其他寫入等待越久，實際耗時還取決於索引、磁碟與鎖競爭。
+原子預約、結案與清理架構圖
+hold（預約） → Store::write
+hold（比對重送） → load
+sweep（一批一筆交易） → Store::write
+sweep（逐單） → transition
+transition（載入） → load
+transition（判狀態） → Order::next
+Store::write（同一交易） → stock 與 orders
+Store::write（記錄異動） → stock::record
+原子預約、結案與清理流程圖
+驗證並按 SKU 排序（通過） → 取寫鎖查舊單
+取寫鎖查舊單 → 已存在？
+已存在？（是） → 明細與期限一致？
+明細與期限一致？（是） → 返回舊單不續期
+明細與期限一致？（否） → Reused
+已存在？（否） → 還有品項？
+還有品項？（是） → 條件扣減成功？
+條件扣減成功？（是） → 寫 held 事件
+寫 held 事件（下一項） → 還有品項？
+條件扣減成功？（否） → 失敗整筆回滾
+還有品項？（否） → 存訂單與提交
+寫 held 事件（寫入失敗） → 失敗整筆回滾
+../src/orders.rs　｜　逐行導讀
+1–14　以 Result<Option<_>> 區分查詢失敗、無列與成功讀取
+1 use crate::{Store, domain::*, stock::record};   ｜ 從本 crate 匯入 Store、domain 的公開名稱及 stock::record。下文未加前綴的 Result 固定使用領域錯誤 Error。
+2 use rusqlite::{Connection, OptionalExtension, Transaction, params};   ｜ Connection 供讀取，Transaction 標示寫入範圍。匯入 OptionalExtension 後才能用 .optional()，params! 則協助綁定不同型別的 SQL 參數。
+3    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+4 fn load(c: &Connection, id: &str) -> Result<Option<Order>> {   ｜ 模組私有的 load 借用連線與單號。外層 Result 表達讀取會失敗，內層 Option 表達查詢正常但可能沒有該訂單。
+5     let row = c   ｜ 從 c 開始串接查詢。row 等到第 11 行才完成賦值，最終型別為 Option<(String, i64, String)>。
+6         .query_row(   ｜ query_row 接受 SQL、參數與讀列閉包，會取第一列交給閉包。這裡的主鍵條件保證最多一列。
+7             "SELECT request,expires,status FROM orders WHERE id=?",   ｜ 依序選取請求 JSON、到期秒數與狀態。字串中的 ? 是 SQLite 參數位置，欄位順序對應第 9 行的索引。
+8             [id],   ｜ [id] 是只有一個 &str 的固定長度陣列。由驅動程式綁定值，單號字元不會變成 SQL 語法。
+9             |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get::<_, String>(2)?)),   ｜ 有列時，閉包以從零開始的索引取值。兩個 String 擁有讀出的文字，r.get(1) 由第 28 行推為 i64。? 在閉包內先傳回 rusqlite 錯誤。
+10         )   ｜ 結束 query_row 呼叫，產生資料庫的 Result。未找到列時得到 QueryReturnedNoRows，尚未轉為 None。
+11         .optional()?;   ｜ optional 只把查無列轉成 Ok(None)，成功列轉成 Ok(Some(...))。? 解出 Option，其他查詢或解碼錯誤經 From 轉成 Error::Storage。
+12     let Some((json, expires, status)) = row else {   ｜ let-else 同時拆開 Some 與三元組。模式成功就留下三個區域變數，失敗時執行 else。
+13         return Ok(None);   ｜ 查無訂單是可預期的結果。回傳 Ok(None) 讓查詢、建立和異動各自決定下一步。
+14     };   ｜ 結束 let-else 敘述。else 必須離開目前控制流程，這樣後續程式才能確定三個繫結都有值。
+15–31　重新驗證已存 JSON，從資料庫字串還原自有訂單
+15     let request: Hold = serde_json::from_str(&json).map_err(|_| Error::Internal)?;   ｜ 型別標註 Hold 決定反序列化目標。借讀 JSON 產生自有資料，若已存資料無法解碼，以 map_err 改報 Internal，? 提早結束。
+16     if request.id != id || request.check().is_err() {   ｜ 先核對內嵌單號與查詢鍵，相符才呼叫 Hold::check 驗證期限長度、品項與識別碼。比較時借用字串，保留完整 request。
+17         return Err(Error::Internal);   ｜ 儲存內容不一致是內部資料問題，回傳 Internal，避免把壞資料歸咎於這次的請求。
+18     }   ｜ 結束資料檢查。這裡驗證請求本身，尚未核對庫存與流水，也沒有從 ttl 重算 expires。
+19     let status = match status.as_str() {   ｜ 先以舊 status 的 as_str() 借用字串切片，再用 match 產生同名的新繫結。遮蔽後的型別將是 Status。
+20         "held" => Status::Held,   ｜ 文字 held 對應仍在預留的狀態，這個讀取分支不會自動檢查當前時間。
+21         "confirmed" => Status::Confirmed,   ｜ 文字 confirmed 還原為已售出的終態，後續重送確認可據此略過重複記帳。
+22         "cancelled" => Status::Cancelled,   ｜ 文字 cancelled 對應使用者取消的終態，拼法須與 schema.sql 的限制一致。
+23         "expired" => Status::Expired,   ｜ 文字 expired 對應已完成逾時釋放的終態，與尚未清理的 held 可區分。
+24         _ => return Err(Error::Internal),   ｜ 任何未識別的狀態都讓 load 直接回傳 Internal，避免將未知內容當成可異動的訂單。
+25     };   ｜ 結束 match 並把對應的 Status 值綁定到新名稱 status，供結構初始化使用。
+26     Ok(Some(Order {   ｜ 開始建構找到訂單的成功結果。由內而外依次是 Order、Some 與 Ok。
+27         request,   ｜ 欄位簡寫等同 request: request，將包含明細向量的 Hold 移入訂單，無須逐項複製。
+28         expires,   ｜ 填入從資料庫讀取的 i64 絕對期限。重讀訂單不延長其預留時間。
+29         status,   ｜ 此處放入第 19 至 25 行解出的列舉，讓下游能以狀態模式判斷。
+30     }))   ｜ 收合結構與兩層結果建構子，尾端運算式直接產生 Ok(Some(order))。
+31 }   ｜ load 到此結束。回傳的訂單擁有自身字串與明細，可在查詢列、JSON 暫存值及連線釋放後使用。
+32–43　共用交易並先辨認重送，再決定事件種類
+32 fn transition(tx: &Transaction<'_>, id: &str, action: Action, now: i64) -> Result<Order> {   ｜ transition 借用呼叫端的交易，'_ 讓編譯器推導交易所借連線的生命週期。動作與時間按值傳入，提交權留在外層。
+33     let mut order = load(tx, id)?.ok_or(Error::Missing)?;   ｜ &Transaction 可經 Deref 轉成 &Connection。第一個 ? 傳遞 load 錯誤，ok_or 將 None 轉為 Missing，第二個 ? 取出可更新的 Order。
+34     let next = order.next(action, now)?;   ｜ 用 Order::next 純計算候選狀態。非法轉換或期限衝突會在接觸庫存前由 ? 傳回。
+35     if next == order.status {   ｜ 以 Status 的相等比較檢查這次是否只是重送。即使 next 成功，仍要分辨狀態有沒有改變。
+36         return Ok(order);   ｜ 相同終態直接交回既有訂單，略過後面的庫存異動、流水和狀態更新。
+37     }   ｜ 結束重送分支。能到達下方的轉換都會改變訂單狀態。
+38     let kind = match next {   ｜ 把下一狀態映成共用的 &'static str 字面值，提供流水種類及資料庫狀態欄位。
+39         Status::Confirmed => "confirmed",   ｜ 確認時使用 confirmed，與第 21 行載入訂單時解析的文字配對。
+40         Status::Expired => "expired",   ｜ 到期時寫入 expired，流水可追溯是期限觸發的釋放。
+41         Status::Cancelled => "cancelled",   ｜ 主動取消寫入 cancelled，雖然庫存差額與到期相同，事件種類仍保留原因。
+42         Status::Held => return Err(Error::Internal),   ｜ next 的正常轉換不會產生 Held。若規則日後改變而走到這一臂，先回報 Internal，避免錯誤釋放庫存。
+43     };   ｜ 結束涵蓋所有 Status 變體的 match。正常路徑留下可重複使用的 kind 字串切片。
+44–63　把訂單轉換寫成庫存差額、流水和主檔狀態
+44     for Line { sku, qty } in &order.request.lines {   ｜ 迭代借來的明細並解構每個 &Line。Rust 的模式比對自動借用欄位，sku 是 &String，qty 是 &i64。
+45         let (a, s) = if next == Status::Confirmed {   ｜ if 是有值的運算式。兩個分支皆產生 (i64, i64)，解構成可用數增量 a 與已售數增量 s。
+46             (0, *qty)   ｜ 確認時可用數保持不變，已售數增加 *qty。解參照取出可複製的 i64，並據此推斷零的型別。
+47         } else {   ｜ 進入其餘合法轉換共用的分支。第 42 行已排除 Held，因此只剩取消與到期。
+48             (*qty, 0)   ｜ 將預留量全數加回可用數，已售數增量維持零。
+49         };   ｜ 完成元組解構。兩種路徑都會扣除相同的預留量，所以 held 的改變留在共用 SQL。
+50         if tx.execute(   ｜ 開始組合這個品項的更新與列數檢查。execute 接受 SQL 文字及參數，執行結果在第 54 行判斷。
+51             "UPDATE stock SET available=available+?,held=held-?,sold=sold+?   ｜ SQL 的前三個位置依序增加可用數、扣除預留數、增加已售數。第二項使用減法，綁定的是正數。
+52             WHERE sku=? AND held>=?",   ｜ 同一條 UPDATE 只允許指定 SKU 且現有 held 足以扣除的列，避免把總預留量降到零以下。
+53             params![a, qty, s, sku, qty],   ｜ params! 借用參數建立 ToSql 參照切片。兩次 qty 分別給 SET 的扣除量和 WHERE 的最低門檻。
+54         )? != 1   ｜ 執行更新後，? 先傳遞 SQL 錯誤。成功才將影響列數 usize 與 1 比較。
+55         {   ｜ 受影響列數異常便進入此分支。sku 是主鍵，正常結構下異常通常表示沒有符合的列。
+56             return Err(Error::Internal);   ｜ 既有預留理應能扣回，庫存缺列或預留不足顯示資料不一致。回傳 Internal 使外層放棄本次交易。
+57         }   ｜ 結束列數異常的處理，只有恰好一列更新成功才可記錄這筆流水。
+58         record(tx, id, kind, sku, [a, -qty, s], now)?;   ｜ record 在同一交易寫入 [可用、預留、已售] 三項差額。-qty 產生負的 i64，三項相加為零。寫入失敗時 ? 阻止後續提交。
+59     }   ｜ 結束單一明細處理。所有品項都成功後才進入下一步，前面寫入的庫存與流水仍在交易內。
+60     tx.execute("UPDATE orders SET status=? WHERE id=?", params![kind, id])?;   ｜ 以 kind 和單號更新訂單列。? 傳遞執行錯誤，此處捨棄成功列數，仰賴同一寫交易剛才載入的主鍵仍存在。
+61     order.status = next;   ｜ 同步記憶體中的狀態，讓即將回傳的訂單反映這次異動，省下一次重查。
+62     Ok(order)   ｜ 將更新後的訂單移入 Ok。這是 transition 的結果，外層交易仍可能在記錄邊界或提交時失敗。
+63 }   ｜ 結束共用轉換程序。交易由呼叫端持有，批次掃描因此能在同一交易中多次呼叫它。
+64–68　讓公開查詢將查無資料映為 Missing
+64 impl Store {   ｜ 為其他模組定義的 Store 補上訂單相關固有方法，同一 crate 內可以分散撰寫多個 impl。
+65     pub fn order(&self, id: &str) -> Result<Order> {   ｜ 公開單筆查詢，借用 Store 和單號，成功時交回擁有資料的 Order。
+66         validate_key(id)?;   ｜ 先驗證鍵，非法格式直接回報 Invalid，無須開啟資料庫連線。
+67         load(&self.connect()?, id)?.ok_or(Error::Missing)   ｜ 先取得連線並暫借給 load。兩個 ? 各處理開連線和載入失敗，尾端 ok_or 再將查無資料轉為 Missing。
+68     }   ｜ 結束單筆查詢，暫用連線不隨結果傳出。沒有呼叫 transition，故讀取到期訂單仍可能看到 Held。
+69–78　排序明細並在鎖內比對請求，決定可否沿用已存在的訂單
+69     pub fn hold(&self, mut req: Hold) -> Result<Order> {   ｜ hold 取得整個 Hold 的所有權。mut 允許原地整理明細，&self 則只需借讀連線設定。
+70         req.check()?;   ｜ 驗證單號、期限、明細數量與唯一性。若失敗，? 在排序和取得寫鎖之前就結束方法。
+71         req.lines.sort_unstable_by(|a, b| a.sku.cmp(&b.sku));   ｜ 依 SKU 的字串順序原地排序。同一單內鍵已互異，無須保證等鍵順序。排序後反轉輸入次序的重試也能逐項比較。
+72         self.write(|tx, now| {   ｜ 把閉包交給 Store::write。它先開 IMMEDIATE 交易再取一次 now。第 98 行會移出 req，因此閉包按值捕獲它，可作為 FnOnce 執行。
+73             if let Some(old) = load(tx, &req.id)? {   ｜ 在寫交易內按單號尋找既有訂單。? 傳遞讀取錯誤，if let 僅在找到 Some(old) 時進入重試路徑。
+74                 if old.request.lines != req.lines || old.request.ttl != req.ttl {   ｜ Vec 相等要求長度、順序、每個 Line 的 sku 和 qty 都相等。明細相符才繼續比 ttl，比較過程保留兩邊的所有權。
+75                     return Err(Error::Reused);   ｜ 內容不同就從閉包回傳 Reused。呼叫端需要另用新單號，舊訂單不會被覆寫。
+76                 }   ｜ 結束內容衝突檢查，以下舊單的請求與排序後的新請求相符。
+77                 return Ok(old);   ｜ 回傳資料庫中的目前訂單，包括原始 expires 和可能已改變的狀態。return 只離開閉包，外層 write 仍須收尾。
+78             }   ｜ 結束已有訂單的分支。只有 load 得到 None 才會計算新期限並預留庫存。
+79–91　檢查期限溢位並透過條件更新實現多品項共同成敗
+79             let expires = now.checked_add(req.ttl).ok_or(Error::Internal)?;   ｜ checked_add 將 Unix 秒加上 ttl，產生 Option<i64>。溢位時由 ok_or 與 ? 回傳 Internal，避免產生錯誤期限。
+80             for Line { sku, qty } in &req.lines {   ｜ 依整理好的順序借讀每個 Line。解構得到的兩個參照只在迴圈內使用，之後可以移動完整 req。
+81                 // 條件和扣減在同一指令。任一品項失敗，整個交易回滾。   ｜ 註解點出兩層保證。單項靠條件 UPDATE，跨項靠共用交易及失敗時的回滾。
+82                 let n = tx.execute(   ｜ 開始準備對當前 SKU 的 execute 呼叫，n 直到第 86 行才綁定成功更新的列數。
+83                     "UPDATE stock SET available=available-?,held=held+?   ｜ SQL 讓 available 減少、held 同量增加，直接使用資料庫中這列的數值進行計算。
+84                     WHERE sku=? AND available>=?",   ｜ WHERE 同時限定品項與可用數下限。available 剛好等於需求時仍可扣完。
+85                     params![qty, qty, sku, qty],   ｜ 四個參數依序是扣除量、增加量、品項鍵和足量條件。相同 qty 用三次可讓移轉數量保持一致。
+86                 )?;   ｜ 執行本次 UPDATE，? 將執行錯誤向上傳遞。即使更新零列，SQL 仍可能成功，須由下一行判斷。
+87                 if n == 0 {   ｜ n 等於零表示沒有符合條件的資料列。庫存表缺少該 SKU 與已知 SKU 數量不足都會發生。
+88                     return Err(Error::Shortage);   ｜ 回傳 Shortage，讓 write 的 ? 結束流程，未提交交易依預設行為回滾，前面品項的異動也一併撤銷。
+89                 }   ｜ 關閉缺貨分支。sku 為主鍵，通過檢查代表成功轉移了該品項的庫存。
+90                 record(tx, &req.id, "held", sku, [-qty, *qty, 0], now)?;   ｜ 在同一交易記錄 held 流水。-qty 表示可用數減少，*qty 取出增加的預留數，已售增量為零。記錄失敗也會終止整筆交易。
+91             }   ｜ 結束品項迴圈。所有明細都完成庫存更新與記帳後，才準備建立訂單主檔。
+92–103　序列化排序後的請求，區分閉包回傳與交易提交
+92             let json = serde_json::to_string(&req).map_err(|_| Error::Internal)?;   ｜ 借用已排序的 req 序列化成自有 JSON 字串。map_err 將編碼失敗映為 Internal，成功時仍保留 req 供後續移動。
+93             tx.execute(   ｜ 開始組合訂單新增指令，繼續使用同一個 tx，讓主檔與各項流水一起生效。
+94                 "INSERT INTO orders VALUES(?,?,?,'held')",   ｜ 依 schema.sql 的欄位順序填入 id、request、expires 和固定初態 held。省略欄名使此處依賴資料表欄位順序。
+95                 params![req.id, json, expires],   ｜ params! 借用 req.id、json 和 expires 供 SQLite 綁定。req.id 未被移出，因此稍後還能使用整個 req。
+96             )?;   ｜ 執行 INSERT，? 會傳遞約束等儲存錯誤。指令成功仍在同一交易中。
+97             Ok(Order {   ｜ 組裝閉包要回傳的 Ok(Order)，直接用已知資料建立回應。
+98                 request: req,   ｜ 將整份已排序的 req 移入 request 欄位，重用字串與向量的配置，無須呼叫 clone。
+99                 expires,   ｜ 欄位簡寫沿用第 79 行算出的到期秒數，與寫進資料庫的值相同。
+100                 status: Status::Held,   ｜ 回傳初態 Status::Held，與第 94 行寫入的 held 字串一一對應。
+101             })   ｜ 完成新單成功值。這個 Ok 先回到 Store::write，還沒有對外保證提交成功。
+102         })   ｜ 收合閉包和 write 呼叫。若流水序號增加，write 會寫入本次提交邊界，再嘗試 commit，任一環節出錯都會回報失敗。
+103     }   ｜ 結束 hold 方法，將 write 的 Result<Order> 原樣傳回，重試與新建共用相同回傳型別。
+104–107　將單張訂單的異動交給共用轉換程序
+104     pub fn change(&self, id: &str, action: Action) -> Result<Order> {   ｜ change 供呼叫端以單號和 Action 異動單張訂單，當前時間由 Store 取得。
+105         validate_key(id)?;   ｜ 先拒絕格式錯誤的單號。格式正確卻找不到訂單則在第 33 行回報 Missing。
+106         self.write(|tx, now| transition(tx, id, action, now))   ｜ 在 write 提供的交易與時間下呼叫 transition。閉包直接傳回其 Result，讓外層統一決定提交或回滾。
+107     }   ｜ 結束單張異動入口。與下方批次處理共用相同的期限、重送和庫存規則。
+108–117　依期限和單號讀取一批名單，觀察迭代器的兩階段錯誤
+108     /// 每批最多 50 張。外層定時器負責下一批。   ｜ 文件註解說明一次掃描只處理一批，剩餘訂單由外部定時工作再呼叫 sweep。
+109     pub fn sweep(&self) -> Result<usize> {   ｜ 成功值 usize 計算本次處理的訂單張數。一張多品項訂單可產生多筆流水。
+110         self.write(|tx, now| {   ｜ 以一個寫交易包住整個批次。挑選名單與每張單的到期判斷共用同一次時鐘取樣。
+111             let mut stmt = tx.prepare(   ｜ prepare 接受 SQL 並回傳 Statement。稍後 query_map 要可變借用這個敘述，所以繫結宣告為 mut。
+112                 "SELECT id FROM orders WHERE status='held' AND expires<=?   ｜ 選取仍為 held 且期限小於或等於指定秒數的單號。含等號的條件與 Order::next 的 Expire 守衛一致。
+113                 ORDER BY expires,id LIMIT 50",   ｜ 按到期時間再按單號排序，只取前 50 張。相同期限仍有確定順序，欄位順序也配合 due 索引。
+114             )?;   ｜ 完成 SQL 的預備與錯誤傳遞。此時尚未逐列讀取單號。
+115             let ids = stmt   ｜ 從準備好的 stmt 串接查詢與收集操作，ids 到第 117 行才成為完整向量。
+116                 .query_map([now], |r| r.get::<_, String>(0))?   ｜ query_map 綁定 [now]，回傳惰性的 MappedRows。此處 ? 處理建立查詢時的錯誤，逐列讀取時閉包才把第 0 欄解成 String。
+117                 .collect::<rusqlite::Result<Vec<_>>>()?;   ｜ collect 推進迭代，將各筆 rusqlite::Result<String> 收成一個 Result<Vec<String>>。遇首錯即停，? 將錯誤往上傳。成功後游標已耗盡。
+118–124　用同一時間清理整批並在交易成功後回報張數
+118             for id in &ids {   ｜ 借讀完整名單逐張處理。此時不必邊讀取符合條件的列邊修改其狀態，向量也保留供最後計數。
+119                 transition(tx, id, Action::Expire, now)?;   ｜ 以同一 now 執行 Expire，&String 自動轉為 &str。? 保留失敗，成功的 Order 則捨棄。任一張失敗都使整批放棄提交。
+120             }   ｜ 結束到期轉換迴圈。名單若為空就完全略過迴圈，直接回報零。
+121             Ok(ids.len())   ｜ 將成功處理的張數交給 write。由於失敗已提早返回，這裡可以直接取向量長度。
+122         })   ｜ 結束批次閉包並取得 write 的最終結果。若新增多筆流水，整批只在最後序號記一次提交邊界。
+123     }   ｜ 結束 sweep，一次呼叫不會自行接著處理第 51 張，讓其他寫入有機會取得鎖。
+124 }   ｜ 結束 Store 的訂單方法實作。私有的 load 與 transition 由本模組管理，外層透過公開方法操作訂單。
+第二項缺貨時整張預留單回滾
+單一參數是 1 至 9 之一的 ASCII 數字，代表 B 的需求量。每次重建 A 有 5 件、B 有 4 件的庫存，先預留 A 的 3 件，再嘗試 B。輸出依序為處理結果、A 和 B 的可用數。Python 和 Go 使用 SQLite 記憶體庫，只保留可用與預留兩欄的轉移，省略訂單主檔及流水。Rust 在新暫存目錄呼叫 Harbor 的 Store::receive、Store::hold 和 Store::stock，實際通過完整交易。
+查無資料與查詢失敗 ｜ sqlite3 的 execute(...).fetchone() 對無列回傳 None，SQL 故障拋出 sqlite3.Error。若把整段包在寬泛例外處理裡回傳 None，就失去這層區別。 ｜ database/sql 的 QueryRow(...).Scan(...) 在 Scan 時回報 sql.ErrNoRows 或其他錯誤。可用 errors.Is 區別，並分開檢查 json.Unmarshal 的錯誤。 ｜ query_row(...).optional()? 保留查詢故障。load 回傳 Result<Option<Order>>，建立流程用 if let，而查詢和異動用 ok_or 決定 Missing。
+排序與持有明細 ｜ lines.sort(key=lambda x: x.sku) 會原地修改同一個 list。若其他程式仍需原順序，可用 sorted 得到新串列，元素物件仍共享。 ｜ slices.SortFunc 會重排 slice 指向的底層陣列。保留呼叫端順序時可先 slices.Clone，若結構內還有指標，複製仍為淺層。 ｜ hold 按值取得 Hold，sort_unstable_by 就地重排其 Vec。輸入若還要再使用，呼叫者須先複製或重建。SKU 唯一讓不穩定排序也能產生一致順序。
+條件扣庫存 ｜ sqlite3 在 UPDATE 後可讀 Cursor.rowcount。零列不會自動拋例外。若使用連線交易情境管理器，應讓缺貨例外傳出區塊，避免正常離開時提交。 ｜ 使用 tx.Exec 後先檢查 err，再檢查 Result.RowsAffected() 的列數與錯誤。缺貨時應提前返回，讓預先安排的 tx.Rollback 生效。 ｜ tx.execute(...)? 成功時直接交回 usize。零列在 hold 表示 Shortage，釋放既有訂單時零列則是 Internal，兩者都使外層 write 放棄提交。
+交易與時鐘取樣 ｜ 可在 sqlite3 的顯式 SQL 交易模式用 BEGIN IMMEDIATE 取得寫入權後呼叫 int(time.time())。若先取時間再等鎖，取得鎖時可能已過期。 ｜ database/sql 的 BeginTx 是否立刻取 SQLite 寫鎖取決於驅動程式。go-sqlite3 可用 _txlock=immediate，再取 time.Now().Unix()，交易內的操作都要經同一個 sql.Tx。 ｜ db.rs 以 TransactionBehavior::Immediate 開交易後取 now，交給 FnOnce。hold、change 和整批 sweep 因而有一致的判定時點，鎖等待與提交仍可能失敗。
+先讀完名單再更動狀態 ｜ 以 fetchall() 在 LIMIT 50 的查詢上先取得各列，再對名單逐項 UPDATE。若在同一 Cursor 迭代中執行新指令，會替換原結果。 ｜ 以 tx.Query 取得 Rows 後循環 Next、Scan，檢查 Rows.Err()，確保 Close 後再更新。查詢成功後仍可能在迭代途中失敗。 ｜ query_map 產生惰性結果，collect::<rusqlite::Result<Vec<_>>>() 會在第一個列錯誤停止。先擁有所有 String，僅用有界記憶體就能在改狀態前結束游標讀取。
+1 ｜ held 2 3 ｜ 兩項都有餘裕，交易提交後 A 減少 3 件，B 減少 1 件。
+3 ｜ held 2 1 ｜ 同一筆交易讓兩個品項各轉入 3 件預留。
+4 ｜ held 2 0 ｜ B 剛好足夠，條件包含等號，因此允許可用數降到零。
+5 ｜ shortage 5 4 ｜ B 少一件，第二次更新零列。交易撤銷 A 先前的扣減。
+9 ｜ shortage 5 4 ｜ B 的需求是允許的最大輸入，仍然缺貨。交易後兩個餘額都回到初始值。
+python3 m06/main.py 1
+在 with db 內直接 return 缺貨會正常離開區塊，可能提交第一項。先拋出 Shortage，等交易管理器回滾後再於外層捕捉。
+Python · 第二項缺貨時整張預留單回滾架構圖
+CLI 參數 → Python 腳本
+Python 腳本（使用） → with db 與 rowcount
+with db 與 rowcount（資料） → 記憶體 SQLite 連線
+with db 與 rowcount（處理結果） → Python 腳本 · 查 A、B 庫存與預約結果
+Python 腳本 · 查 A、B 庫存與預約結果（列印） → 標準輸出
+Python · 第二項缺貨時整張預留單回滾流程圖
+先預留 A 的 3 件 / with db 與 rowcount → B 的 4 件足夠嗎？
+B 的 4 件足夠嗎？（是） → 兩項一起提交
+B 的 4 件足夠嗎？（否） → 缺貨並回滾 A
+兩項一起提交 → 查回兩項可用量
+缺貨並回滾 A → 查回兩項可用量
+m06/main.py　｜　逐行導讀
+1 import sqlite3   ｜ 匯入 Python 標準庫 sqlite3，實際執行 SQL 交易以觀察跨品項回滾。
+2 import sys   ｜ 使用 sys.argv 讀取 B 的需求量，使兩次執行可以只改這個數字。
+3 from contextlib import closing   ｜ closing 讓連線離開最外層區塊時確實關閉。內層 with db 的職責是完成交易。
+4    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+5    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+6 class Shortage(Exception):   ｜ 定義專門表示庫存不足的例外類別，避免將 SQLite 實際故障也視為普通缺貨。
+7     pass   ｜ pass 保留例外基底類別的預設行為，拋出時仍可附上缺貨的 SKU。
+8    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+9    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+10 def hold(db, qty):   ｜ hold 接受已建立初始庫存的連線及 B 的整數需求量。
+11     try:   ｜ 把 try 放在交易管理器外面，確保缺貨例外先經過 with db 的退出程序。
+12         with db:   ｜ 連線情境管理器正常離開時提交，例外離開時回滾。此處使用第 27 行開啟的交易模式。
+13             for sku, n in (("A", 3), ("B", qty)):   ｜ 迭代兩個二元組並拆開品項和數量。A 固定先扣 3 件，方便在 B 失敗時觀察 A 是否復原。
+14                 result = db.execute(   ｜ 準備執行一次參數化更新，回傳的 Cursor 會給出這次的影響列數。
+15                     "UPDATE stock SET a=a-?, h=h+? WHERE sku=? AND a>=?",   ｜ a 代表可用數，h 代表預留數。只有指定品項且 a 足夠時，同一指令才移轉這批件數。
+16                     (n, n, sku, n),   ｜ 四個位置依次綁定扣減量、增加量、SKU 與可用數下限，內容不必自行拼接到 SQL。
+17                 )   ｜ 完成 execute 呼叫並取得游標。命令本身合法卻不符合 WHERE 條件時仍會正常返回。
+18                 if result.rowcount == 0:   ｜ 讀取 rowcount，沒有更新任何一列時判斷為缺貨。兩個品項都已預先建檔。
+19                     raise Shortage(sku)   ｜ 拋出 Shortage 並攜帶該品項，離開 with db 會先回滾交易中的所有更新。
+20     except Shortage:   ｜ 僅捕捉已經離開交易管理器的 Shortage。若執行或提交出現其他錯誤，仍讓例外傳出。
+21         return "shortage"   ｜ 業務缺貨已妥善回滾，回傳文字供主程式和實際庫存一同輸出。
+22     return "held"   ｜ 能走到這裡表示兩項都更新成功且已正常離開 with db，回傳 held。
+23    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+24    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+25 if len(sys.argv) != 2 or len(sys.argv[1]) != 1 or sys.argv[1] not in "123456789":   ｜ 透過 or 的短路特性依次檢查參數個數、單一字元與 ASCII 白名單，避免索引越界或接受零。
+26     raise SystemExit("expected 1..9")   ｜ 不符合實驗範圍時報錯退出，尚未建立資料庫。
+27 with closing(sqlite3.connect(":memory:", autocommit=False)) as db:   ｜ 使用 Python 3.12 的 autocommit=False 讓 sqlite3 維持開啟的交易。記憶體資料庫只存在於這條連線，外層 closing 管理關閉。
+28     db.execute("CREATE TABLE stock(sku TEXT PRIMARY KEY, a INTEGER, h INTEGER)")   ｜ 建立簡化庫存表，sku 作為主鍵，讓每次條件更新最多只會命中一列。
+29     db.execute("INSERT INTO stock VALUES ('A',5,0),('B',4,0)")   ｜ 建立 A 可用 5 件與 B 可用 4 件的兩列，兩者預留數皆為零。
+30     db.commit()   ｜ 先提交初始庫存。此模式會隨後開啟下一筆交易，若預留失敗，只會撤銷預留操作。
+31     state = hold(db, int(sys.argv[1]))   ｜ 將命令列的一位數轉成 int，讓 hold 執行兩次條件更新並完成交易。
+32     a, b = db.execute("SELECT a FROM stock ORDER BY sku")   ｜ 依 SKU 排序查出兩個餘額，直接將游標迭代結果拆成 a 和 b 兩個單欄 tuple。
+33     print(state, a[0], b[0])   ｜ 各取第 0 欄，印出狀態與兩個實際查到的可用數。外層結束後關閉連線並釋放記憶體庫。
+go run -buildvcs=false -mod=readonly ./m06 1
+SQLite 的 :memory: 由單一實體連線持有。限制連線池為一條，交易中統一呼叫 tx.Exec。若在交易結束前又找 db 要連線，可能等到自己持有的連線釋放。
+Go · 第二項缺貨時整張預留單回滾架構圖
+CLI 參數 → Go main
+Go main（使用） → sql.Tx 與 defer
+sql.Tx 與 defer（資料） → 單連線池與交易
+sql.Tx 與 defer（處理結果） → Go main · 查 A、B 庫存與預約結果
+Go main · 查 A、B 庫存與預約結果（列印） → 標準輸出
+Go · 第二項缺貨時整張預留單回滾流程圖
+先預留 A 的 3 件 / sql.Tx 與 defer → B 的 4 件足夠嗎？
+B 的 4 件足夠嗎？（是） → 兩項一起提交
+B 的 4 件足夠嗎？（否） → 缺貨並回滾 A
+兩項一起提交 → 查回兩項可用量
+缺貨並回滾 A → 查回兩項可用量
+m06/main.go　｜　逐行導讀
+1 package main   ｜ 宣告可執行的 main 套件，使用標準 database/sql 介面驅動實際 SQLite。
+2    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+3 import (   ｜ 集中列出程式所需的標準庫與 SQLite 驅動程式。
+4 	"database/sql"   ｜ database/sql 提供連線池 DB、交易 Tx 和判斷交易已結束的 ErrTxDone。
+5 	"fmt"   ｜ fmt 負責將業務結果和兩個庫存數量印在一行。
+6 	"os"   ｜ os.Args 帶入 B 的需求量，程式本身佔第 0 個位置。
+7 	"strconv"   ｜ strconv.Atoi 會將十進位字串轉為 int 並同時回報解析錯誤。
+8    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+9 	_ "github.com/mattn/go-sqlite3"   ｜ 空白識別字匯入 go-sqlite3，讓套件初始化註冊 sqlite3 驅動。建置這個驅動需要啟用 cgo。
+10 )   ｜ 匯入清單結束，後續 SQL 操作統一經由 database/sql。
+11    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+12 func check(err error) {   ｜ 定義範例共用的錯誤檢查函式，將無法繼續的程式故障與可預期的缺貨分開。
+13 	if err != nil {   ｜ 只在函式回傳的 error 介面非 nil 時進入錯誤處理。
+14 		panic(err)   ｜ panic 保留錯誤資訊並展開呼叫堆疊。已登記的 defer 仍會執行，方便處理未結束的交易。
+15 	}   ｜ 關閉非空錯誤分支，成功呼叫 check 不會輸出任何資訊。
+16 }   ｜ 結束檢查函式。可預期的零列更新會在 hold 裡另外判斷。
+17    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+18 func hold(db *sql.DB, qty int) string {   ｜ hold 接受連線池指標和 B 的數量，傳回本次預留的業務結果字串。
+19 	tx, err := db.Begin()   ｜ 由連線池開啟交易，取得專屬於這筆交易的 *sql.Tx 和開始交易時的錯誤。
+20 	check(err)   ｜ 先處理 Begin 失敗，成功後才可以使用 tx。
+21 	defer func() {   ｜ 登記匿名函式，在 hold 即將返回或 panic 展開時處理尚未完成的交易。
+22 		if err := tx.Rollback(); err != sql.ErrTxDone {   ｜ 退出時呼叫 Rollback。若先前已完成提交，database/sql 會回報 sql.ErrTxDone，這是預期情況。
+23 			check(err)   ｜ 對其他結果呼叫 check，正常回滾得到 nil，真正回滾錯誤則會中止程式。
+24 		}   ｜ 完成回滾結果的分支判斷，避免把已結束的交易錯當成新故障。
+25 	}()   ｜ 結束匿名函式並指定呼叫。因為前面有 defer，這次呼叫延至 hold 離開時才執行。
+26 	for _, item := range []struct {   ｜ 建立一個匿名結構的切片供 range 依序讀取。忽略索引，只保留當前品項 item。
+27 		sku string   ｜ sku 欄位保存用來綁定 SQL 條件的品項字串。
+28 		n   int   ｜ n 欄位保存本次要從可用數轉入預留數的整數件數。
+29 	}{{"A", 3}, {"B", qty}} {   ｜ 完成型別並列出兩筆資料。先處理 A 的 3 件，再處理 B 的輸入量，順序固定。
+30 		res, err := tx.Exec("UPDATE stock SET a=a-?, h=h+? WHERE sku=? AND a>=?", item.n, item.n, item.sku, item.n)   ｜ 用 tx.Exec 在同一交易執行條件更新。四個位置參數將扣減、增加、SKU 和數量下限分別綁定到命令。
+31 		check(err)   ｜ 先判斷 UPDATE 本身是否失敗，避免拿無效的 res 查詢列數。
+32 		count, err := res.RowsAffected()   ｜ RowsAffected 另行回傳 int64 的列數與可能的錯誤。SQL 成功時仍需查看列數。
+33 		check(err)   ｜ 先處理驅動無法提供影響列數之類的錯誤，才使用 count。
+34 		if count == 0 {   ｜ 零列表示 WHERE 條件未命中。這個實驗已預建兩種 SKU，故能推知可用數不夠。
+35 			return "shortage"   ｜ 提前回傳 shortage，離開 hold 前執行第 21 行登記的回滾，撤銷先前 A 的扣減。
+36 		}   ｜ 結束缺貨分支，本項成功時才會繼續完成剩下的品項。
+37 	}   ｜ 離開 range 代表兩次更新都已命中，尚須確認交易真的提交。
+38 	check(tx.Commit())   ｜ 呼叫 Commit 並確認結果。若提交出錯，程式不會繼續回報預留成功。
+39 	return "held"   ｜ 回傳 held。此時交易已結束，延遲執行的 Rollback 會得到 ErrTxDone。
+40 }   ｜ 結束 hold，交易佔用的連線可以再由連線池提供給庫存查詢。
+41    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+42 func main() {   ｜ 主程式先驗證參數，再建立每次執行專用的記憶體資料庫。
+43 	if len(os.Args) != 2 || len(os.Args[1]) != 1 {   ｜ 確認只有一個參數且長度為一個位元組。|| 短路避免缺參數時存取不存在的 os.Args[1]。
+44 		panic("expected 1..9")   ｜ 錯誤的參數數量或長度會明確中止程式。
+45 	}   ｜ 結束長度檢查，還需確認內容是允許的數字。
+46 	qty, err := strconv.Atoi(os.Args[1])   ｜ Atoi 解出一位十進位數字，結果為 int，符合 hold 的參數型別。
+47 	check(err)   ｜ 遇到無法解析的字元時明確報錯，避免直接採用零值。
+48 	if qty < 1 {   ｜ 單位元組的合法十進位數最多為 9，所以還需排除的只有零。
+49 		panic("expected 1..9")   ｜ 零不在實驗允許的需求量內，報錯後不建立資料庫。
+50 	}   ｜ 結束數量檢查，qty 已落在 1 至 9 之間。
+51 	db, err := sql.Open("sqlite3", ":memory:")   ｜ sql.Open 回傳 *sql.DB 連線池，指定 SQLite 記憶體庫。實際實體連線可延至首次操作才開啟。
+52 	check(err)   ｜ 處理建立連線池的錯誤，後續每個實際 SQL 呼叫仍各自檢查錯誤。
+53 	defer func() { check(db.Close()) }()   ｜ 登記延遲關閉。將 Close 放在匿名函式內，確保真正的關閉發生在 main 退出時。
+54 	db.SetMaxOpenConns(1)   ｜ 限制最多一條開啟的實體連線，讓這次循序操作重用同一個 :memory: 庫，避免不同連線各有一份資料。
+55 	_, err = db.Exec("CREATE TABLE stock(sku TEXT PRIMARY KEY, a INTEGER, h INTEGER)")   ｜ 由池執行建表，主鍵確保一個 SKU 僅有一列。忽略不需要的 Result，保留 err。
+56 	check(err)   ｜ 確認建表成功，真正的連線故障也可能在這個階段才顯現。
+57 	_, err = db.Exec("INSERT INTO stock VALUES ('A',5,0),('B',4,0)")   ｜ 以單次指令新增兩個品項，初始值為 A 有 5 件、B 有 4 件。這次寫入在預留交易之前完成。
+58 	check(err)   ｜ 確認初始寫入成功，避免將缺少測試資料誤判為庫存不足。
+59 	state := hold(db, qty)   ｜ 呼叫 hold 並等待提交或回滾完成，之後才讓連線池再次處理查詢。
+60 	var a, b int   ｜ 宣告接收兩個可用數的 int 變數，Scan 需要可寫入的目的位置。
+61 	check(db.QueryRow("SELECT x.a, y.a FROM stock x, stock y WHERE x.sku='A' AND y.sku='B'").Scan(&a, &b))   ｜ 以不同別名讀取同一張表中 A 與 B 的唯一列，讓兩個數量位於同一筆結果。Scan 寫入兩個指標，並回報查詢或轉型錯誤。
+62 	fmt.Println(state, a, b)   ｜ 依序印出業務結果、A 可用量和 B 可用量，Println 自動加入空格和換行。
+63 }   ｜ main 離開時執行第 53 行的 Close，記憶體資料庫隨所屬連線關閉而消失。
+cargo run --locked --quiet --bin m06 -- 1
+Store 不接受 :memory:。用 tempfile::tempdir 保持路徑存活，並等 hold 完整回傳後再讀 stock。只把 Error::Shortage 轉為缺貨，其他錯誤應傳出。
+Rust · 第二項缺貨時整張預留單回滾架構圖
+CLI 參數 → Rust main
+Rust main（呼叫） → Store::hold
+暫存庫與 Hold（資料） → Store::hold
+Store::hold（預約結果） → Rust main · 查 A、B 庫存與預約結果
+Rust main · 查 A、B 庫存與預約結果（列印） → 標準輸出
+harbor 函式庫（提供） → Store::hold
+Rust main · 查 A、B 庫存與預約結果（stock） → 暫存庫與 Hold
+Rust · 第二項缺貨時整張預留單回滾流程圖
+先預留 A 的 3 件 / Store::hold → B 的 4 件足夠嗎？
+B 的 4 件足夠嗎？（是） → 兩項一起提交
+B 的 4 件足夠嗎？（否） → 缺貨並回滾 A
+兩項一起提交 → 查回兩項可用量
+缺貨並回滾 A → 查回兩項可用量
+m06/main.rs　｜　逐行導讀
+1 use harbor::{   ｜ 從外層 Harbor 函式庫匯入實驗要直接呼叫的型別。
+2     Store,   ｜ Store 封裝資料庫路徑與時鐘，提供收貨、預留與餘額查詢方法。
+3     domain::{Error, Hold, Line},   ｜ 引入 Error 供判斷缺貨，Hold 和 Line 用來建構真實請求。
+4 };   ｜ 結束匯入清單。此處 main 使用標準庫 Result，能容納暫存目錄及領域操作的不同錯誤。
+5 fn line(sku: &str, qty: i64) -> Line {   ｜ 小工具接收借來的品項字串與 i64 數量，建立能獨立存活的 Line。
+6     Line {   ｜ 用結構字面值作為函式的尾端運算式，直接交回明細。
+7         sku: sku.into(),   ｜ 依 sku 欄位需要的 String 型別，將 &str 轉為自有文字。
+8         qty,   ｜ 欄位簡寫讓 qty 參數直接填入同名欄位，整數按值複製。
+9     }   ｜ 收合兩個欄位，現在可把 Line 交給收貨或預留請求使用。
+10 }   ｜ 結束建構函式。回傳值不會保留對輸入字串的借用。
+11 fn main() -> Result<(), Box<dyn std::error::Error>> {   ｜ main 以裝箱錯誤物件統一回報輸入、檔案及資料庫故障，讓 ? 逐步傳遞意外失敗。
+12     let mut args = std::env::args().skip(1);   ｜ 略過程式名，保留可逐次讀取後續參數的迭代器。
+13     let input = args.next().ok_or("expected 1..9")?;   ｜ 取出唯一預期的字串。缺漏時 ok_or 和 ? 將錯誤交回 main 的呼叫端。
+14     let qty: i64 = input.parse()?;   ｜ 從型別標註推導 parse 要產生 i64，符合 Line 的 qty 欄位。
+15     if args.next().is_some() || input.len() != 1 || !(1..=9).contains(&qty) {   ｜ 同時要求沒有額外參數、輸入長度恰為一個位元組、整數值在 1 到 9 之間。
+16         return Err("expected one digit 1..9".into());   ｜ 超出實驗文法就回傳 Err，資料庫操作尚未開始。
+17     }   ｜ 結束驗證，後續測到的 Shortage 可以歸因於可用庫存限制。
+18     let dir = tempfile::tempdir()?;   ｜ 建立新的暫存目錄並持有 TempDir。若只取出路徑就讓目錄物件離開作用域，後續連線可能找不到檔案。
+19     let db = Store::with_clock(dir.path().join("demo.db"), || 100)?;   ｜ 呼叫正式 Store::with_clock 在新目錄下建庫。無捕獲的閉包提供固定第 100 秒，可轉為時鐘函式指標。
+20     db.receive("r1", &line("A", 5))?;   ｜ 借用暫時建立的 Line 收貨 A 共 5 件，使用獨立收貨單號 r1。成功才繼續。
+21     db.receive("r2", &line("B", 4))?;   ｜ 另用 r2 收貨 B 共 4 件。兩次 receive 各自提交，確保後面的預留回滾時仍保留初始庫存。
+22     let request = Hold {   ｜ 建立要一次處理兩個品項的 Hold，讓它們共用一個交易邊界。
+23         id: "o".into(),   ｜ 訂單 o 與兩張收貨單各有自己的識別碼。
+24         ttl: 60,   ｜ 指定有效期間 60 秒。固定時鐘下新單期限會是第 160 秒。
+25         lines: vec![line("A", 3), line("B", qty)],   ｜ 明細向量擁有 A 的 3 件和 B 的輸入數量。正式 hold 依 SKU 排序，所以 B 會在 A 之後處理。
+26     };   ｜ 收合請求，尚未移動庫存。
+27     let state = match db.hold(request) {   ｜ 將請求所有權交給 Store::hold。正式 API 會驗證明細、執行條件更新、寫流水並處理提交或回滾。
+28         Ok(_) => "held",   ｜ 新資料庫沒有舊訂單，成功結果表示已建立 Held 訂單。此處只需輸出類別，因此略過 Ok 內的 Order。
+29         Err(Error::Shortage) => "shortage",   ｜ 精確比對 Error::Shortage。當 B 超過 4 件，交易內第二次條件更新影響零列，先前 A 的變更也被撤銷。
+30         Err(e) => return Err(e.into()),   ｜ 其他領域故障照原值轉成裝箱錯誤傳出，避免將鎖定或儲存故障誤判為缺貨。
+31     };   ｜ 結束結果比對。繼續執行時 state 指向兩個固定字串之一，交易已經結束。
+32     let a = db.stock("A")?.available;   ｜ 向正式 Store::stock 重查 A。成功應餘 2 件，缺貨時仍有 5 件，數值直接來自資料庫。
+33     let b = db.stock("B")?.available;   ｜ 再讀取 B 的 available 欄位，檢查第二個品項是否一起生效或保持不變。
+34     println!("{state} {a} {b}");   ｜ 用格式字串捕捉三個區域變數，依狀態、A、B 順序印成一行。
+35     Ok(())   ｜ 回傳 Ok(())。業務缺貨也已完整處理，符合命令列實驗的成功退出規格。
+36 }   ｜ 離開 main 時釋放 Store 和暫存目錄管理物件，TempDir 會嘗試清理本次建立的資料庫。
+除錯　查詢故障卻得到 Missing ｜ 把第 11 行的 optional()? 改成 .ok() 會把欄位轉型、鎖定或 SQL 錯誤一起吞掉。 ｜ 在新建的測試庫用另一條連線執行 ALTER TABLE orders RENAME TO hidden_orders，再呼叫原 Store 的 order("o")。正確為 Storage，誤用 .ok() 則變成 Missing。以未改名的空庫對照，無列才應回 Missing。測完刪除測試副本。
+除錯　只改了明細順序，重試卻收到 Reused ｜ 第 74 行的 Vec 比較對順序敏感。若省略第 71 行排序，A、B 和 B、A 不相等。 ｜ 先拒絕重複 SKU，再按 SKU 排序後寫入及比對。執行 canonical_retry_and_confirmation，反轉順序可重用原單，改 ttl 才收到 Reused。
+除錯　第二個品項沒庫存，第一個卻留下一筆預留 ｜ SQL 執行成功不保證有一列符合條件。略過第 87 行，或把第 82 至 90 行移出共用交易，都可能破壞整張訂單的一致性。 ｜ 檢查影響列數，零列就從閉包回傳 Shortage。執行 rollback_all_lines，核對 A 仍有 10 件可用、訂單查無、流水只剩收貨一筆。
+除錯　重送同一張預留單就多拿了 60 秒 ｜ 若在第 77 行前重算 expires，後來的 now 就蓋掉首次建立的期限。比對請求時只查單號也會漏掉不同 ttl。 ｜ 在同一寫交易內先比明細及 ttl，相符直接交回舊單。執行 retry_after_time_and_stock_changed，第 100 秒建單、第 130 秒重送，兩次期限皆應為 160。
+除錯　閉包已得到 Ok(Order)，客戶端卻收到儲存錯誤 ｜ 第 101 行只完成閉包。db.rs 第 125 至 127 行仍要記錄提交邊界和 COMMIT，這兩步都可能失敗。 ｜ 等 Store::write 完整回傳再宣布成功。執行 boundary_insert_failure_rolls_back 和 reader_blocks_commit_then_retry_succeeds，前者模擬邊界寫入錯誤，後者驗證讀鎖擋住提交後仍可安全重試。
+除錯　掃描一次只釋放 50 張，或報表在半批位置看不到部分釋放 ｜ 第 113 行限定每次最多 50 張。第 110 至 122 行整批共用交易，因此多筆流水只會新增一個提交尾端。 ｜ 由外層定時器繼續掃描。用 two_pages_and_two_batches 驗證 51 張分成 50 加 1，再以 sweep_is_one_transaction 核對批次內第 9 號流水所對應的最近提交仍是第 6 號。
+除錯　能讀到舊單卻無法載入 ｜ 第 15–17 行拒絕損壞的 JSON 或內外不一致的單號，這時 SQL 查詢本身已成功。 ｜ 執行 cargo test --locked --test business reject_foreign_file_and_bad_order。內嵌單號錯誤應回 Internal，已預留件數保持 1。此案例無法單獨驗證第 11 行的查詢錯誤路徑。
+A、B 的收貨流水各一筆，兩張不同單號的訂單各預留 A×3、B×1，剛好同時到期。一次 sweep 成功後，回傳值、最後流水序號、committed(9).through 各是多少？
+依次是 2、10、6。收貨佔序號 1 至 2，兩次預留佔 3 至 6，兩張到期訂單再寫入 7 至 10。第 121 行計算兩個單號，整批只在 10 記錄提交邊界。要求 9 時只能退到 6。可執行 cargo test --test integrity sweep_is_one_transaction 驗證。

@@ -1,0 +1,11 @@
+schema v2
+0 {'requested': 0, 'through': 0, 'stock': []}
+1 Error: "unknown pre-upgrade transaction boundary"
+2 Error: "unknown pre-upgrade transaction boundary"
+3 Error: "unknown pre-upgrade transaction boundary"
+4 Error: "unknown pre-upgrade transaction boundary"
+5 Error: "unknown pre-upgrade transaction boundary"
+6 Error: "unknown pre-upgrade transaction boundary"
+7 {'requested': 7, 'through': 7, 'stock': [{'sku': 'A', 'available': 10, 'held': 0, 'sold': 0}]}
+identical lines escaped audit, group check identified o A 2
+unequal lines detected by audit

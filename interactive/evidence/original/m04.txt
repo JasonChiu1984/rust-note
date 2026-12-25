@@ -1,0 +1,322 @@
+db|連線、寫鎖與提交邊界|19|工作成功之後，為什麼還不能立即把結果交給呼叫者？|cargo test --locked --test integrity boundary_insert_failure_rolls_back|邊界寫入失敗後末筆仍是 2，移除測試觸發器重試才到 4。
+主冊章號 19
+對照 tests/integrity.rs 的 boundary_insert_failure_rolls_back。A 收 10 件、B 收 5 件後，流水尾端為 2。測試在 commit_ends 加入會拒絕插入的觸發器，再預約 A 的 3 件和 B 的 1 件。第 121 行讀到 2，第 122 行暫時將可用量改成 7 和 4，追加流水 3、4，第 123 行便能讀到 4。第 125 行插入邊界遭拒，? 傳出 Storage，跳過第 127 行。tx 釋放時回滾整筆交易，重新查詢仍只有兩筆流水，也沒有該訂單。移除測試觸發器後重送，這次第 127 行成功，完整邊界才推進到 4。
+設路徑長度為 P，複製 Store 的路徑約需 O(P) 時間和額外空間。每次 write 都開新連線、套用設定並查兩次 MAX(seq)。seq 是 INTEGER PRIMARY KEY，SQLite 可沿 B 樹找最大鍵，通常無須掃過所有流水。寫入者從取得 IMMEDIATE 到提交或回滾都占用寫入權，閉包耗時及提交等待會影響下一位寫入者。三秒是忙碌處理器的等待設定，各次鎖競爭與實際 I/O 的總耗時可超過三秒。
+連線、寫鎖與提交邊界架構圖
+Store 路徑與時鐘 → connect
+connect（每次開啟） → SQLite 連線
+Store 路徑與時鐘 → write
+write（寫鎖） → IMMEDIATE 交易
+SQLite 連線 → IMMEDIATE 交易
+IMMEDIATE 交易（傳入交易與時間） → 業務閉包
+業務閉包（業務異動） → ledger
+IMMEDIATE 交易（有新流水才記） → commit_ends
+連線、寫鎖與提交邊界流程圖
+取得寫鎖 → 取時及讀末筆
+取時及讀末筆 → 工作成功？
+工作成功？（否） → 傳錯並嘗試回滾
+工作成功？（是） → 末筆增加？
+末筆增加？（是） → 寫 commit_ends
+末筆增加？（否） → 提交成功？
+寫 commit_ends（成功） → 提交成功？
+寫 commit_ends（失敗） → 傳錯並嘗試回滾
+提交成功？（否） → 傳錯並嘗試回滾
+提交成功？（是） → 回傳結果
+../src/db.rs　｜　逐行導讀
+1–17　用擁有路徑的 Store 傳遞設定，將時鐘換成可測試的函式指標
+1 use crate::domain::{Error, Result};   ｜ 從本 crate 引入領域錯誤與 Result<T>。rusqlite 出錯時，? 可透過 From 把它包成 Error::Storage。
+2 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};   ｜ Connection 代表實際連線，OpenFlags 控制開檔，Transaction 借用連線，TransactionBehavior 指定何時取得寫入權。
+3 use std::{   ｜ 用一個巢狀 use 集中匯入標準函式庫的路徑與時間型別。
+4     path::{Path, PathBuf},   ｜ Path 是借用路徑常用的目標型別，PathBuf 擁有路徑內容，適合放進生命期較長的 Store。
+5     time::{Duration, SystemTime, UNIX_EPOCH},   ｜ SystemTime 讀系統時鐘，UNIX_EPOCH 是 Unix 紀元，Duration 同時用來表示經過時間和鎖等待時間。
+6 };   ｜ 結束 std 的匯入清單。這幾行只引入名稱，開檔和讀時鐘都發生在後面的函式。
+7    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+8 #[derive(Clone)]   ｜ 衍生 Clone，複製 Store 時複製路徑內容與函式指標。多個副本可各自連到同一個檔案。
+9 pub struct Store {   ｜ 公開 Store 型別，欄位維持私有，其他模組透過建構方法取得設定。
+10     path: PathBuf,   ｜ 以 PathBuf 保存絕對路徑，呼叫端原來借出的路徑可在建立 Store 後釋放。
+11     clock: fn() -> i64,   ｜ 小寫 fn 指定零參數函式指標，可傳一般函式或無捕捉的閉包，例如 || 100。回傳值以 i64 表示秒數。
+12 }   ｜ Store 的欄位到此為止。它只持有兩項設定，所以保留 Store 本身不會占用資料庫連線。
+13 fn unix_seconds() -> i64 {   ｜ 預設時鐘符合上一個 fn 簽名，開檔入口傳遞這個函式，真正的取樣點在第 117 行。
+14     SystemTime::now()   ｜ 每次執行才讀取牆上時間。系統校時可能讓讀值倒退，不能假設它單調遞增。
+15         .duration_since(UNIX_EPOCH)   ｜ 以 Unix 紀元為起點求時間差，得到 Result<Duration, SystemTimeError>。紀元之前會走錯誤分支。
+16         .map_or(-1, |d| d.as_secs() as i64)   ｜ map_or 在錯誤時給 -1，成功時取整秒並將 u64 轉為 i64。as 本身不檢查超出 i64 的範圍。
+17 }   ｜ 尾端運算式的 i64 就是函式回傳值，負值交由 write 判斷。
+18–39　用 Mode 區分啟動、維運與明確升級的開檔權限
+18 #[derive(Clone, Copy, PartialEq)]   ｜ 派生 Copy 和 Clone 讓模式可按值重複使用，PartialEq 讓後續能比較模式或含模式的值。
+19 enum Mode {   ｜ 私有列舉將三種開檔意圖分開，讓 init 只接收有名稱的模式。
+20     Serve,   ｜ Serve 供服務啟動使用，允許建立檔案，也允許初始化符合條件的空資料庫。
+21     Existing,   ｜ Existing 供維運工作使用，要求資料庫已經是可用的 v2，後續仍可執行 sweep 等寫入。
+22     Upgrade,   ｜ Upgrade 只開啟現有檔案，允許把 Harbor v1 升到 v2，遇到 v2 可直接成功。
+23 }   ｜ 三個變體都沒有附帶資料，模式只在建構過程中決定政策。
+24 impl Store {   ｜ 在 Store 的固有實作中定義建構函式和共用交易方法，Self 在此都指 Store。
+25     /// 維運命令禁止建立新檔，也不初始化既有空檔。   ｜ 文件註解說明 existing 須避免因維運指令打錯路徑而建立或初始化資料庫。
+26     pub fn existing(path: impl AsRef<Path>) -> Result<Self> {   ｜ impl AsRef<Path> 讓 &str、PathBuf、&Path 等都能傳入。Result<Self> 保留路徑與資料庫錯誤。
+27         Self::init(path.as_ref(), unix_seconds, Mode::Existing)   ｜ 借用輸入的 Path，傳入預設時鐘的函式值與 Existing 模式，直接交回 init 的結果。
+28     }   ｜ 離開 existing 後，成功建立的 Store 可獨立持有路徑，不必借用參數。
+29     pub fn open(path: impl AsRef<Path>) -> Result<Self> {   ｜ open 是啟動服務用的公開關聯函式，呼叫時還沒有 self。
+30         Self::with_clock(path, unix_seconds)   ｜ 將 path 按值轉交給 with_clock，並選用 unix_seconds。此處沒加呼叫括號，所以還沒讀時鐘。
+31     }   ｜ open 沿用 with_clock 的成功值和錯誤，不另寫初始化邏輯。
+32     /// 時鐘於取得寫鎖後才取樣。測試可傳入固定時間。   ｜ 文件指出取樣與寫鎖的順序。測試用固定時鐘就能重現到期瞬間。
+33     pub fn with_clock(path: impl AsRef<Path>, clock: fn() -> i64) -> Result<Self> {   ｜ 接受可轉成路徑參照的值與函式指標。需要捕捉區域變數的閉包無法直接當成此處的 fn。
+34         Self::init(path.as_ref(), clock, Mode::Serve)   ｜ 將時鐘原樣傳給 init。Serve 讓測試與正式服務走同一套建庫規則。
+35     }   ｜ 結束注入時鐘的入口。即使時鐘會回傳負數，這一步也尚未執行它。
+36     /// 明確選擇將舊版升級。只接受現有檔案。   ｜ upgrade 的說明列出兩個前提，操作者明確要求升級，且目標檔已存在。
+37     pub fn upgrade(path: impl AsRef<Path>) -> Result<Self> {   ｜ 公開升級入口回傳可繼續操作的 Store，呼叫端也能只用 ? 檢查是否成功。
+38         Self::init(path.as_ref(), unix_seconds, Mode::Upgrade)   ｜ 交由 init 以 Upgrade 模式檢查檔案，預設時鐘留給日後的業務寫入。
+39     }   ｜ upgrade 沿用共用的版本與交易檢查，成功後無須再次開檔才能取得 Store。
+40–53　依序檢查檔案、特殊名稱與絕對路徑，辨別錯誤從哪裡回傳
+40     fn init(path: &Path, clock: fn() -> i64, mode: Mode) -> Result<Self> {   ｜ 內部建構函式借用 &Path，接收時鐘與 Mode 的值，集中處理所有開檔分支。
+41         if mode != Mode::Serve && !path.is_file() {   ｜ && 短路求值。只有 Existing 或 Upgrade 才要先確認路徑指向一般檔案，is_file 查詢失敗也會得到 false。
+42             return Err(Error::Missing);   ｜ 維運模式找不到一般檔案就先回 Missing，尚未呼叫 SQLite。這項檢查比下方的非法路徑檢查早。
+43         }   ｜ 通過第一關只表示可繼續驗證。檔案仍可能在檢查後消失，還要看實際開檔結果。
+44         if path.as_os_str().is_empty()   ｜ 直接在作業系統字串上檢查空路徑，避免 SQLite 把空名稱當作暫存資料庫。
+45             || path == Path::new(":memory:")   ｜ 拒絕特殊名稱 :memory:。本模組逐次開連線，獨立的記憶體資料庫無法保留跨次操作的狀態。
+46             || path.to_string_lossy().starts_with("file:")   ｜ 用有損字串檢視檢查 file: 前綴，阻擋這類 URI 寫法。真正開檔仍保留原始 Path。
+47         {   ｜ 三個條件用 || 短路串接，任一成立都會進入同一個拒絕分支。
+48             return Err(Error::Invalid);   ｜ 回傳領域錯誤 Invalid，不會把空名稱或特殊名稱交給 SQLite。
+49         }   ｜ 通過格式檢查後才準備保存路徑。這些判斷沒有驗證檔案內容。
+50         let store = Self {   ｜ 以 Self 結構常值組裝 Store，先準備設定，後面才建立驗證用的連線。
+51             path: std::path::absolute(path).map_err(|_| Error::Invalid)?,   ｜ absolute 產生絕對路徑，無須目標已存在，也不解析所有符號連結。map_err 將路徑錯誤統一轉成 Invalid，? 會提前返回。
+52             clock,   ｜ 欄位簡寫 clock 等同把同名參數放進欄位，保存的是函式指標。
+53         };   ｜ 完成暫存的 store 值，後續檢查若失敗就隨作用域釋放，不會傳給呼叫端。
+54–65　讀兩個 PRAGMA，判斷何時可直接開啟，何時應提示升級
+54         let mut c = store.connection(mode == Mode::Serve)?;   ｜ 只有 Serve 傳 true 允許建檔。c 綁定為 mut，因為下方建立交易的 API 要借用 &mut Connection。
+55         let app: i64 = c.pragma_query_value(None, "application_id", |r| r.get(0))?;   ｜ 查詢 application_id，None 表示未指定資料庫名稱。閉包從第 0 欄讀值，左側標註引導 r.get 推導出 i64。
+56         let version: i64 = c.pragma_query_value(None, "user_version", |r| r.get(0))?;   ｜ 讀取應用管理的 user_version。這和上一行是兩次查詢，尚未進入同一個寫交易。
+57         if (app, version) == (0x48425231, 2) {   ｜ 以元組同時比對應用識別碼 HBR1 和版號 2。這條快速路徑只檢查兩個標記。
+58             return Ok(store);   ｜ 三種模式遇到已識別的 v2 都直接回傳 store，區域連線在離開函式時釋放。
+59         }   ｜ 未符合目前版本才繼續區分舊版、空庫與其他格式。
+60         if (app, version) == (0x48425231, 1) && mode != Mode::Upgrade {   ｜ 發現 Harbor v1 時，除非操作者選了 Upgrade，否則一律擋下，避免服務啟動時自動改版。
+61             return Err(Error::Upgrade);   ｜ 回傳 Error::Upgrade，讓上層提示停寫、備份及執行升級。
+62         }   ｜ 走到此處的 v1 若符合應用識別碼，就只可能是明確升級的請求。
+63         if mode == Mode::Existing {   ｜ Existing 在接受 v2 和辨識 v1 後，對其餘狀態一律拒絕，不進入下方建置流程。
+64             return Err(Error::Invalid);   ｜ 即使目標是已存在的零位元組檔案，也回 Invalid，不建立資料表。
+65         }   ｜ 後續只剩 Serve 或 Upgrade 可能開始寫交易。
+66–78　取得寫入權後重查版本，正確讀懂元組順序與 matches!
+66         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;   ｜ BEGIN IMMEDIATE 在檢查與改動結構前爭取寫入權，tx 借用 c。若取得失敗，? 傳出儲存錯誤。
+67         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;   ｜ 在交易內重新讀版號，用同名 let 遮蔽先前讀值，避免依據等待鎖之前的舊資料決策。
+68         let app: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;   ｜ 同一交易再次讀應用識別碼。接下來的元組判斷都採用這兩個新綁定。
+69         if (app, version) == (0x48425231, 2) {   ｜ 若其他程序在等待期間已經完成建庫或升級，現在會看到可直接使用的 v2。
+70             tx.commit()?;   ｜ 即使這條路徑無須修改結構，仍顯式提交已開啟的交易，? 檢查提交結果。
+71             return Ok(store);   ｜ 確認提交成功再交回 Store，避免重跑 v2.sql 的建表指令。
+72         }   ｜ 只有在鎖內重查仍非 v2 時，才會繼續核對允許的來源版本。
+73         if !matches!(   ｜ matches! 依模式比對產生 bool，前面的 ! 使未命中任何合法組合時進入錯誤分支。
+74             (version, app, mode),   ｜ 這次元組的順序改為版號、應用識別碼、模式，讀下行的數字時須依此順序對位。
+75             (0, 0, Mode::Serve) | (1, 0x48425231, Mode::Upgrade)   ｜ | 分隔兩個可接受的模式。雙零只准 Serve 建庫，Harbor v1 只准 Upgrade 升級。
+76         ) {   ｜ 結束巨集呼叫，對比對結果取反，進入處理不支援組合的區塊。
+77             return Err(Error::Internal);   ｜ 未知版號、錯誤的應用識別碼或 Upgrade 遇到空庫會走 Internal。未提交的 tx 在釋放時預設嘗試回滾。
+78         }   ｜ 通過這道檢查後，版號 0 與 1 已足以區分接下來的兩條合法路徑。
+79–93　確認空庫後在同一交易內建立或升級結構
+79         if version == 0 {   ｜ 只有版號 0 要先查空庫並建立 v1 結構。既有 v1 會跳到第 90 行。
+80             let n: i64 = tx.query_row(   ｜ query_row 預期取出一列，COUNT 的結果存為 i64，接下來三行是查詢的引數。
+81                 "SELECT COUNT(*) FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'",   ｜ 計算 sqlite_schema 中名稱不符合 sqlite_* 的物件數，連表以外的檢視等也納入。GLOB 中的底線按字面比對。
+82                 [],   ｜ SQL 沒有參數佔位符，所以交給 rusqlite 的參數清單是空的。
+83                 |r| r.get(0),   ｜ 閉包從聚合結果的第 0 欄取出計數，傳回 rusqlite::Result<i64>。
+84             )?;   ｜ 完成查詢並用 ? 取出計數。SQL 或取值錯誤會離開初始化流程。
+85             if n != 0 {   ｜ n 非零代表雙零標記底下仍有使用者物件，不能當成全新的空庫。
+86                 return Err(Error::Invalid);   ｜ 回 Invalid 以保留原結構。此時尚未執行任何建表腳本。
+87             }   ｜ 確認使用者物件數為零後，才開放建立基礎結構。
+88             tx.execute_batch(include_str!("schema.sql"))?;   ｜ include_str! 在編譯時嵌入 schema.sql，execute_batch 在執行時於同一交易建表、設應用識別碼和 v1 版號。
+89         }   ｜ 新庫至此已有 v1 結構，仍未提交。既有 v1 的升級路徑也在此與它會合。
+90         tx.execute_batch(include_str!("v2.sql"))?;   ｜ 執行 v2.sql 建立 commit_ends、索引與觸發器。舊流水非空時把最大序號記為唯一基準，最後設版號 2。
+91         tx.commit()?;   ｜ commit 消耗 tx，將整批結構變動一起提交。建置或提交失敗就無法走到成功回傳。
+92         Ok(store)   ｜ 以尾端的 Ok(store) 移出已驗證的設定。區域連線 c 隨函式結束釋放。
+93     }   ｜ 結束 init。日後每次操作都要利用這份設定再次連線。
+94–107　區分建檔旗標與每條新連線都要套用的 SQLite 設定
+94     pub(crate) fn connect(&self) -> Result<Connection> {   ｜ pub(crate) 讓同一 crate 的庫存與訂單等模組取得一條由呼叫端擁有的連線。
+95         self.connection(false)   ｜ 指定 false 以省略建檔旗標。啟動後若檔案被移走，後續操作會失敗，避免意外重建空檔。
+96     }   ｜ connect 直接傳遞底層的 Result<Connection>，不另外包裝。
+97     fn connection(&self, create: bool) -> Result<Connection> {   ｜ 私有輔助方法依 create 決定開檔旗標，所有連線都經過相同設定。
+98         let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE;   ｜ 起始位元旗標要求讀寫模式，mut 允許下一步再加上建立權限。
+99         if create {   ｜ 只有呼叫端明確傳入 true 才能增添 CREATE。
+100             flags |= OpenFlags::SQLITE_OPEN_CREATE   ｜ |= 將 CREATE 位元併入現有旗標，同時保留 READ_WRITE。
+101         }   ｜ 兩種路徑現在都得到完整旗標，接著才真正嘗試開啟資料庫。
+102         let c = Connection::open_with_flags(&self.path, flags)?;   ｜ 把保存的路徑借給 open_with_flags，取得一條新連線。開檔失敗時 ? 會保留底層錯誤。
+103         c.busy_timeout(Duration::from_secs(3))?;   ｜ 為這條連線設定三秒的 SQLite 忙碌等待。這項設定無法保證整筆交易在三秒內完成。
+104         c.pragma_update(None, "foreign_keys", true)?;   ｜ 在開始任何交易之前開啟外鍵檢查，讓流水與提交邊界等參照受約束。
+105         c.pragma_update(None, "recursive_triggers", true)?;   ｜ 開啟遞迴觸發器，讓 REPLACE 因衝突隱含刪除舊列時也能觸發禁止刪除的保護。
+106         Ok(c)   ｜ 只有上述設定都成功，才把已開啟的 c 移給呼叫端。
+107     }   ｜ 結束連線工廠。下次開啟新連線仍須重新套用這些連線級設定。
+108–120　用泛型與 FnOnce 包住一次工作，追蹤連線借用和取樣順序
+108     fn last_seq(c: &Connection) -> Result<i64> {   ｜ last_seq 不依賴 Store 的欄位，借一條連線就能查流水尾端，&Transaction 也能經解參照強制轉型傳入。
+109         Ok(c.query_row("SELECT COALESCE(MAX(seq),0) FROM ledger", [], |r| r.get(0))?)   ｜ MAX(seq) 找出最大序號，空表用 COALESCE 轉成 0。內層 ? 轉換資料庫錯誤，外層 Ok 符合領域 Result<i64>。
+110     }   ｜ 結束查尾端的輔助函式。它只觀察傳入連線可見的流水，故可讀到同一交易剛寫的列。
+111     pub(crate) fn write<T>(   ｜ crate 內通用寫入方法以 T 表示工作成功值，可供收貨回傳 Inventory，也可供批次清理回傳 usize。
+112         &self,   ｜ 只共享借用 Store 的設定。資料庫的寫入互斥由 SQLite 交易協調。
+113         work: impl FnOnce(&Transaction<'_>, i64) -> Result<T>,   ｜ impl FnOnce 表示工作至多呼叫一次，可搬出捕捉的值。參數借用交易並按值傳遞秒數，'_ 由編譯器推導連線借用期。
+114     ) -> Result<T> {   ｜ 外層回傳 Result<T>，工作成功後仍可能因邊界寫入或提交失敗而回 Err。
+115         let mut c = self.connect()?;   ｜ 開啟既有檔並建立可變綁定，讓交易在生命期內獨占借用這條連線。
+116         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;   ｜ 立即爭取寫入權，成功後才進行業務讀寫。若鎖競爭導致失敗，閉包完全不會執行。
+117         let now = (self.clock)();   ｜ 加括號呼叫欄位中的函式指標，只取樣一次。鎖等待時間已算進判斷訂單是否逾時的基準。
+118         if now < 0 {   ｜ 將負秒數視為無效時鐘，包含第 16 行的紀元前錯誤值。
+119             return Err(Error::Internal);   ｜ 用 Internal 提前結束，跳過業務工作及提交，tx 離開作用域時會嘗試回滾。
+120         }   ｜ 通過時間檢查後，這筆交易的所有異動可共用同一個 now。
+121–130　比較流水尾端，在提交成功後才交回工作結果
+121         let before = Self::last_seq(&tx)?;   ｜ 在寫入前透過 &tx 查流水最大序號。快照與後面的工作共用同一條連線。
+122         let result = work(&tx, now)?;   ｜ 唯一一次執行 work。? 取出成功值 T 暫存，若工作失敗則直接離開，先前同交易內的改動隨之回滾。
+123         let after = Self::last_seq(&tx)?;   ｜ 再次從交易內查最大序號，已能看見閉包新增但外界尚未看見的流水。
+124         if after > before {   ｜ 只在尾端前進時新增提交邊界。重送同一請求或沒有到期訂單時，序號通常維持不變。
+125             tx.execute("INSERT INTO commit_ends(seq,baseline) VALUES(?,0)", [after])?;   ｜ 將最後一筆序號寫入 commit_ends，baseline=0 代表正常提交。即使新增多列也只記一次，插入失敗會中止整筆工作。
+126         }   ｜ 未追加流水會略過邊界插入，兩條路徑仍須完成下面的提交。
+127         tx.commit()?;   ｜ commit 取得 tx 的所有權。即使 work 成功，這裡仍可能因讀鎖阻擋而失敗，? 會傳出錯誤。
+128         Ok(result)   ｜ 只有提交成功才把暫存的 T 包成 Ok 交回，呼叫端才可視為操作完成。
+129     }   ｜ write 的區域資源在此釋放，成功值不得依賴已經結束的交易借用。
+130 }   ｜ 結束 Store 的資料庫實作。stock.rs 與 orders.rs 會從各自的 impl Store 共用這套流程。
+讓第二筆寫入失敗，觀察第一筆
+輸入 1 至 9 的十進位數量。以 5 為教學用失敗門檻。Python、Go 在記憶體庫以顯式交易重現庫存和憑證的提交或回滾，省略流水。Rust 對臨時檔案使用正式 Store::receive，觸發器故意拒絕超過五件的收貨單。輸出只比較 stock 和 receipts 的列數，未驗證所有併發情況。
+傳遞開檔設定 ｜ pathlib.Path 可交給 sqlite3.connect。保留同一個 Connection 物件會共用連線狀態，預設還有建立執行緒的限制。 ｜ database/sql 的 *sql.DB 通常管理連線池。指定同一實體連線可用 db.Conn(ctx) 並在用完後 Close 歸還。 ｜ Store::clone 複製 PathBuf 與函式指標，每次 connect 重新開檔。簡化跨執行緒共享，代價是重付開檔與 PRAGMA 成本。
+注入秒數來源 ｜ 可用 Callable[[], int] 註記時鐘。lambda 可以捕捉環境，Python 的 int 仍須檢查能否存入 SQLite 有號整數。 ｜ func() int64 可指向捕捉區域狀態的閉包，跨 goroutine 修改測試時鐘時要同步讀寫。 ｜ fn() -> i64 可放函式或不捕捉的閉包。這裡只需兩個固定時間，測試藉重開同一檔案切換時鐘。
+交易與資源釋放 ｜ Python 3.12 若 autocommit=True，with con 不管理交易。其他模式在退出時若有開啟的交易，正常結束會嘗試提交，例外或提交失敗會嘗試回滾。區塊本身不關閉連線。 ｜ BeginTx 取得 *sql.Tx，常用 defer tx.Rollback() 保護提早退出，仍須檢查 tx.Commit() 的 error。SQLite 的鎖模式依驅動設定。 ｜ transaction_with_behavior 可明選 Immediate，tx 借用可變連線。預設 Drop 嘗試回滾未提交的交易，commit(self) 則消耗交易並回報失敗。
+一次業務工作 ｜ 函式可接收另一個 callable 並回傳它的結果，重複呼叫通常合法，需自行確保只執行一次。 ｜ 可寫泛型函式接收 func(*sql.Tx, int64) (T, error)，透過控制流程保證只呼叫一次。 ｜ FnOnce 允許閉包搬出捕捉的訂單。只依賴這個約束時，呼叫會消耗工作值，編譯器能攔下再次使用。T 可為訂單、庫存或筆數。
+寫入權與錯誤傳播 ｜ 使用 sqlite3 的顯式交易控制時，可在尚未進入交易的連線執行 BEGIN IMMEDIATE。捕捉 OperationalError 後要分辨鎖定及其他原因。 ｜ 若用 *sql.DB 分別執行 BEGIN 和後續 SQL，可能取到不同連線。應使用 *sql.Tx 與驅動提供的鎖模式設定，檢查每個 error。 ｜ 第 116 至 127 行綁定同一個 tx。? 藉由 From 保留底層錯誤，使 HTTP 層能辨認 DatabaseBusy，同時避免在 commit 失敗時送出暫存結果。
+1 ｜ 1 1 ｜ 兩表各有一筆。
+5 ｜ 1 1 ｜ 門檻本身不會拒絕。
+6 ｜ 0 0 ｜ 第二步被拒，第一步必須回滾。
+9 ｜ 0 0 ｜ 超限組仍須查到兩表為空。
+python3 m04/main.py 1
+忘記 BEGIN 時可能每個陳述獨立提交。先查 in_transaction 再決定回滾。
+Python · 讓第二筆寫入失敗，觀察第一筆架構圖
+CLI 參數 → Python 腳本
+Python 腳本（使用） → BEGIN IMMEDIATE
+BEGIN IMMEDIATE（資料） → 記憶體庫
+BEGIN IMMEDIATE（處理結果） → Python 腳本 · 查兩表列數
+Python 腳本 · 查兩表列數（列印） → 標準輸出
+Python · 讓第二筆寫入失敗，觀察第一筆流程圖
+交易內寫 A / BEGIN IMMEDIATE → 收貨量超過 5？
+收貨量超過 5？（是） → 整批回滾
+收貨量超過 5？（否） → 寫憑證並提交
+整批回滾 → 讀取兩表列數
+寫憑證並提交 → 讀取兩表列數
+m04/main.py　｜　逐行導讀
+1 from pathlib import Path   ｜ 使用相對於 modules 工作目錄的路徑取得正式 SQL，執行前確認工作位置。
+2 import sqlite3   ｜ 使用標準庫 SQLite 連線，所有資料只存在這次程序的記憶體。
+3 import sys   ｜ 從命令列接收單一受控參數。
+4    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+5 n = int(sys.argv[1])   ｜ 依題目範圍解析第一個十進位整數，未傳參數會失敗。
+6 db = sqlite3.connect(":memory:", isolation_level=None)   ｜ 取消 Python 的隱式交易管理，沒有明示 BEGIN 時每個陳述各自提交。
+7 db.execute("PRAGMA foreign_keys=ON")   ｜ 在任何交易開始前開啟當前連線的外鍵檢查。
+8 db.executescript(Path("../src/schema.sql").read_text(encoding="utf-8"))   ｜ 在全新空庫中套用正式 v1 建表、索引和觸發器腳本。
+9 db.execute("BEGIN IMMEDIATE")   ｜ 先取得寫入交易，確保接下來兩步共享提交邊界。
+10 db.execute("INSERT INTO stock VALUES('A',?,0,0)", (n,))   ｜ 先寫入可用量，這筆變動在交易內可見，尚未持久提交。
+11 if n > 5:   ｜ 本題把超過五件視為後續寫入的模擬失敗。這個門檻不屬於正式業務。
+12     db.rollback()   ｜ 撤銷先前成功的 stock 插入，不能保留半筆交易。
+13 else:   ｜ 只有通過模擬檢查才寫入憑證。
+14     db.execute("INSERT INTO receipts VALUES('r','A',?)", (n,))   ｜ 憑證必須參照剛寫入的 A，並記錄同一筆數量。
+15     db.commit()   ｜ 確認兩項異動同時生效。意外 SQL 失敗會使這支單次實驗中止。
+16 stocks = db.execute("SELECT COUNT(*) FROM stock").fetchone()[0]   ｜ 在交易結束後重新查庫存列數，失敗時應為零。
+17 docs = db.execute("SELECT COUNT(*) FROM receipts").fetchone()[0]   ｜ 獨立驗證收貨憑證也沒有殘留。
+18 print(stocks, docs)   ｜ 以兩個列數表達全部生效或全部撤銷。
+19 db.close()   ｜ 關閉本次暫存資料庫。
+go run -buildvcs=false -mod=readonly ./m04 1
+不可在持有唯一連線的 Tx 中呼叫 db.Exec，請用 tx.Exec。
+Go · 讓第二筆寫入失敗，觀察第一筆架構圖
+CLI 參數 → Go main
+Go main（使用） → sql.Tx
+sql.Tx（資料） → 單一寫入連線
+sql.Tx（處理結果） → Go main · 查兩表列數
+Go main · 查兩表列數（列印） → 標準輸出
+Go · 讓第二筆寫入失敗，觀察第一筆流程圖
+交易內寫 A / sql.Tx → 收貨量超過 5？
+收貨量超過 5？（是） → 整批回滾
+收貨量超過 5？（否） → 寫憑證並提交
+整批回滾 → 讀取兩表列數
+寫憑證並提交 → 讀取兩表列數
+m04/main.go　｜　逐行導讀
+1 package main   ｜ 把這個子目錄建成獨立的 Go 命令。
+2    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+3 import (   ｜ 匯集資料庫介面、格式化、檔案與解析 API。
+4 	"database/sql"   ｜ 提供連線池與查詢介面，具體 SQLite 功能由下方驅動提供。
+5 	"fmt"   ｜ 使用 Println 將輸出寫到標準輸出，保留末尾換行。
+6 	"os"   ｜ Args 提供輸入，ReadFile 用於載入專案 SQL。
+7 	"strconv"   ｜ 將輸入文字轉成固定寬度的整數。
+8    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+9 	_ "github.com/mattn/go-sqlite3"   ｜ 僅執行驅動註冊，讓 database/sql 找到 sqlite3 名稱。此驅動需要 CGO 和 C 編譯器。
+10 )   ｜ 匯入完成，下方集中處理非預期錯誤。
+11    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+12 func check(err error) {   ｜ 實驗約定環境或資料庫錯誤必須使命令失敗。
+13 	if err != nil {   ｜ nil 表示呼叫成功，其他值都不得當作正常結果。
+14 		panic(err)   ｜ 以非零狀態結束並顯示錯誤，方便定位失敗步驟。
+15 	}   ｜ 若無異常則不進入中止分支。
+16 }   ｜ 返回正在執行的實驗。
+17    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+18 func main() {   ｜ 從單次實驗入口取得受控輸入。
+19 	n, err := strconv.ParseInt(os.Args[1], 10, 64)   ｜ 使用有號十進位 64 位元數值，與 SQLite 整數對齊。
+20 	check(err)   ｜ 防止錯誤輸入被當作零代入。
+21 	db, err := sql.Open("sqlite3", ":memory:?_foreign_keys=on&_txlock=immediate")   ｜ 以驅動選項為新連線開啟外鍵並選用 IMMEDIATE 交易，Open 成功不保證第一個 SQL 一定會成功。
+22 	check(err)   ｜ 檢查 Open 回傳的錯誤，例如驅動尚未註冊。此版 go-sqlite3 延後到取得實體連線時才解析 DSN 選項。若要提早發現錯誤，可用 db.Ping()，否則要檢查首次 Exec 等操作的結果。
+23 	defer db.Close()   ｜ 入口離開時關閉暫存連線池。此例不以 Close 作為交易是否提交的證據。
+24 	db.SetMaxOpenConns(1)   ｜ 記憶體資料庫依連線隔離。這個串行實驗限制同時一條連線，避免切到另一個空庫。
+25 	schema, err := os.ReadFile("../src/schema.sql")   ｜ 執行時讀取正式的 v1 建庫腳本，路徑以 modules 目錄為準。
+26 	check(err)   ｜ 讀檔失敗時不能用空字串當作已完成建庫。
+27 	_, err = db.Exec(string(schema))   ｜ 由 go-sqlite3 執行多個 DDL 陳述，忽略沒有業務意義的異動列數。
+28 	check(err)   ｜ 確定所需資料表和觸發器已建立，再執行實驗。
+29 	tx, err := db.Begin()   ｜ 依驅動設定開啟立即寫入交易，後續使用 tx 的同一連線。
+30 	check(err)   ｜ 取得交易失敗時中止。
+31 	defer tx.Rollback()   ｜ 保護非預期離開時的清理。正常路徑已明確提交或回滾，此時只會得到 ErrTxDone。
+32 	_, err = tx.Exec("INSERT INTO stock VALUES('A',?,0,0)", n)   ｜ 先在交易內成功寫一筆，稍後失敗才足以測出回滾。
+33 	check(err)   ｜ 若第一步出錯，後續的模擬閘門並未得到驗證。
+34 	if n > 5 {   ｜ 題目以五件作為後續步驟的人造失敗點。
+35 		check(tx.Rollback())   ｜ 檢查回滾結果，在釋放唯一連線後再查詢。
+36 	} else {   ｜ 成功組把第二筆寫入也放入原來的交易。
+37 		_, err = tx.Exec("INSERT INTO receipts VALUES('r','A',?)", n)   ｜ 寫入與庫存參照相符的收貨單。
+38 		check(err)   ｜ 未能建立憑證便不可提交。
+39 		check(tx.Commit())   ｜ 確認提交本身也成功，不靠先前的 Exec 推測結果。
+40 	}   ｜ 兩個分支都已結束交易。
+41 	var stocks, docs int   ｜ 準備接收庫存和憑證的筆數。
+42 	check(db.QueryRow("SELECT COUNT(*) FROM stock").Scan(&stocks))   ｜ 以交易結束後的狀態查第一張表是否有資料。
+43 	check(db.QueryRow("SELECT COUNT(*) FROM receipts").Scan(&docs))   ｜ 檢查第二張表，只能兩表同時有一筆或同時為空。
+44 	fmt.Println(stocks, docs)   ｜ 把兩個計數輸出供三語比對。
+45 }   ｜ 離開 main，執行延後安排的 Close 並釋放記憶體庫。
+cargo run --locked --quiet --bin m04 -- 1
+若不保留 TempDir，路徑可能先被清除。將 dir 綁到入口作用域並保持到讀回結束。
+Rust · 讓第二筆寫入失敗，觀察第一筆架構圖
+CLI 參數 → Rust main
+Rust main（呼叫） → Store::receive
+暫存 v2 庫（資料） → Store::receive
+Store::receive（收貨結果） → Rust main · 查兩表列數
+Rust main · 查兩表列數（列印） → 標準輸出
+harbor 函式庫（提供） → Store::receive
+Rust main · 查兩表列數（query_row） → 暫存 v2 庫
+Rust · 讓第二筆寫入失敗，觀察第一筆流程圖
+交易內寫 A / Store::receive → 收貨量超過 5？
+收貨量超過 5？（是） → 整批回滾
+收貨量超過 5？（否） → 寫憑證並提交
+整批回滾 → 讀取兩表列數
+寫憑證並提交 → 讀取兩表列數
+m04/main.rs　｜　逐行導讀
+1 use harbor::{Store, domain::Error, domain::Line};   ｜ 由正式函式庫取得連線工廠、領域錯誤與品項輸入。
+2 use rusqlite::Connection;   ｜ 另開測試觀察連線以安裝觸發器及事後查詢。
+3    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+4 fn main() -> Result<(), Box<dyn std::error::Error>> {   ｜ 用問號向外傳播測試環境錯誤，保留故障注入的明確比對。
+5     let n: i64 = std::env::args().nth(1).ok_or("missing")?.parse()?;   ｜ 讀取受控的正整數收貨量。
+6     let dir = tempfile::tempdir()?;   ｜ 建立隔離目錄，生命週期涵蓋兩條連線。禁止在實際營運庫安裝此觸發器。
+7     let path = dir.path().join("trial.db");   ｜ 在臨時目錄中指定全新 SQLite 路徑。
+8     let store = Store::with_clock(&path, || 100)?;   ｜ 透過正式入口初始化 v2，採固定時間讓交易可重現。
+9     let c = Connection::open(path)?;   ｜ 另一條連線用於設置故障及驗證已提交的狀態。
+10     c.execute_batch(   ｜ 一次建立僅供這次實驗使用的故障點。
+11         "CREATE TRIGGER fail_doc BEFORE INSERT ON receipts WHEN NEW.qty>5   ｜ 先前的 stock 已在同一交易修改，插入憑證前才依數量決定是否觸發。
+12          BEGIN SELECT RAISE(ABORT,'lab failure'); END;",   ｜ ABORT 只打斷這個陳述。整筆交易的回滾仰賴正式寫入包裝器傳遞錯誤。
+13     )?;   ｜ 若無法建置觸發器，不能把後面的正常結果當成回滾測試。
+14     let line = Line {   ｜ 組裝受驗證的正式品項輸入。
+15         sku: "A".into(),   ｜ 配置屬於該品項的 SKU。
+16         qty: n,   ｜ 沿用命令列傳入的件數。
+17     };   ｜ 收貨時以共享參考借用此值。
+18     match store.receive("r", &line) {   ｜ 正式收貨會依次更新 stock、寫 receipts、記流水和提交邊界。
+19         Err(Error::Storage(rusqlite::Error::SqliteFailure(_, Some(msg))))   ｜ 將正式領域錯誤向下解開，保留帶有 SQLite 原生訊息的儲存失敗。
+20             if msg == "lab failure" => {}   ｜ 以守衛比對指定的 lab failure，避免將其他儲存故障誤報為測試成功。
+21         Err(e) => return Err(e.into()),   ｜ 其他原因一律中止，不讓環境錯誤假冒測試通過。
+22         Ok(_) => {}   ｜ 正常交易已完成，忽略回傳物件，改由獨立連線觀察。
+23     }   ｜ 兩種預期路徑都在交易離開作用域後執行下方查詢。
+24     let stocks: i64 = c.query_row("SELECT COUNT(*) FROM stock", [], |r| r.get(0))?;   ｜ 查可見的庫存筆數，確認第一步沒有單獨留下。
+25     let docs: i64 = c.query_row("SELECT COUNT(*) FROM receipts", [], |r| r.get(0))?;   ｜ 再查收貨單筆數，驗證交易的第二個寫入。
+26     println!("{stocks} {docs}");   ｜ 成功時兩者皆一，失敗時兩者皆零。
+27     Ok(())   ｜ 只有成功完成預定判斷和輸出才回傳成功。
+28 }   ｜ 結束入口，相關資源在離開作用域時釋放。
+除錯　打錯維運路徑卻得到一份全新資料庫 ｜ 誤用第 29 行的 open 會走 Serve，第 54 行允許 CREATE，雙零空庫也能通過建置分支。 ｜ 維運走 existing，升級走 upgrade。在暫存目錄分別測不存在的路徑與零位元組檔案。前者應維持不存在，後者應維持零位元組，見 tests/cli.rs。
+除錯　固定時鐘寫成 || t 後出現型別錯誤 ｜ 第 11、33 行要求 fn() -> i64。若 t 是區域變數，閉包需保存環境，即使用 move 捕捉也無法轉成純函式指標。 ｜ 用 || 100 與 || 160 各開一次同一個檔案。對照 deadline_after_restart，可重現正好到期的分支。
+除錯　第二個啟動程序重複建表或重複升級 ｜ 若沿用第 55、56 行的讀值，等待 IMMEDIATE 期間另一個程序可能已經把資料庫升到 v2。 ｜ 在暫存 v1 檔交錯兩條連線。A 先做完第 55–56 行的查詢並放掉讀鎖，停在第 66 行前。B 升級並提交。再讓 A 取鎖，應讀到 v2，走第 69–72 行，保留唯一基準。可用除錯器在 A 設斷點並另啟 B。測試 explicit_upgrade_preserves_old_head 只驗證依序重跑，第二次會在第 57 行提早返回。
+除錯　以為交易取得寫入權後必定能提交 ｜ 第 116 行的 IMMEDIATE 讓寫入者先取得寫入權。在 DELETE 日誌模式下，其他讀者仍可能阻擋第 127 行取得提交所需的鎖。 ｜ 檢查 commit 的 Result。重現 reader_blocks_commit_then_retry_succeeds，先確認 Storage 內為 DatabaseBusy，再釋放讀鎖、核對庫存與流水未增加，最後重送並查到邊界 4。
+除錯　新增多筆流水的交易被誤認有多個提交點 ｜ 若在每次 record 時都標記邊界，兩個品項可能只重建出第一個品項的變動。第 121 至 125 行比較的是整個 work 的前後狀態。 ｜ 只為交易的最末序號插入一列。參考 sweep_is_one_transaction，一批四筆異動到 10 才一起生效，請求 9 應回到 6。
+除錯　升級中段失敗後只剩一半的新結構 ｜ 若把第 90 行腳本拆開逐段提交，後段索引同名造成的錯誤就無法撤銷先前已提交的建表動作。 ｜ 在同一個 tx 執行全部升級 SQL。按 migration_failure_keeps_v1 製造索引名稱衝突，應仍讀到版號 1，且查不到 commit_ends。
+資料庫已有流水 1、2。重送完全相同的第二張收貨單後，若 work 成功但沒有新增流水，還會執行第 125 與 127 行嗎？
+第 121 和 123 行都讀到 2，所以略過第 125 行，仍執行第 127 行。可對同一單號與內容再呼叫一次 receive，確認 events(2) 是空的，且 committed(99) 的 through 仍是 2。

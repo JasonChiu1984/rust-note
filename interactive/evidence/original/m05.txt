@@ -1,0 +1,326 @@
+stock|收貨、重送與流水查詢|20|同一張收貨單第二次進來，應回傳哪一次的庫存？|cargo test --locked --test business retry_after_time_and_stock_changed|重送原收貨單取得目前的 7、3、0，流水仍為兩筆。
+主冊章號 20
+在同一個暫存檔中，以 r 收 A 共 10 件。第 52 行查無舊單，第 59 至 69 行建立庫存、憑證和一筆流水。接著預約 A 的 3 件，庫存變成可用 7、預約 3、已售 0，流水共兩筆。再次用 r 收 A 共 10 件，第 54 行取得舊單，第 55 行比較結果為相同，於是略過新增分支，第 71 行讀回的是 7、3、0。若再用 r 收 11 件，數量本身合法，但第 56 行會回 Reused。兩次重送都不應使 events(0) 超過兩筆。
+假設有 R 張收貨單、S 個品號及 L 筆流水，收貨查重與定位庫存通常透過主鍵索引，各約 O(log R)、O(log S)，另有流水與索引寫入、提交及鎖等待成本。events 依序號定位後最多物化 100 列，常見成本約 O(log L + 100)，字串配置還取決於欄位長度。對帳沒有分頁上限，需展開訂單明細並彙總流水，EXCEPT 與 UNION 可能用暫存 B 樹，Rust 端另保存所有差異品號。
+收貨、重送與流水查詢架構圖
+Store（寫入） → receive
+receive（同一交易） → stock 與 receipts
+receive → record
+record（增量） → ledger
+Store（翻頁） → events
+events（查序號） → ledger
+Store（查差異） → discrepancies
+discrepancies（嵌入查詢） → audit.sql
+audit.sql（核對） → ledger
+收貨、重送與流水查詢流程圖
+驗證單號與品項（通過） → 寫入交易查憑證
+驗證單號與品項（不合法） → Invalid
+寫入交易查憑證（成功） → 舊單？
+寫入交易查憑證（SQL失敗） → Storage
+舊單？（是） → 內容一致？
+內容一致？（否） → Reused
+內容一致？（是） → 查現況並提交
+舊單？（否） → 執行入庫 UPSERT
+執行入庫 UPSERT（影響零列） → Capacity
+執行入庫 UPSERT（影響一列） → 寫憑證和流水
+執行入庫 UPSERT（SQL失敗） → Storage
+寫憑證和流水（成功） → 查現況並提交
+寫憑證和流水（寫入失敗） → Storage
+查現況並提交（SQL失敗） → Storage
+../src/stock.rs　｜　逐行導讀
+1–19　把資料列解成 Inventory，分清查無資料與資料庫故障
+1 use crate::{Store, domain::*};   ｜ 從 crate 根取出 Store，並以 domain::* 匯入可見的領域名稱，例如 Result、Line、Inventory 與 Error。
+2 use rusqlite::{Connection, OptionalExtension, params};   ｜ Connection 是查詢介面。OptionalExtension 讓查詢結果可呼叫 optional，params! 協助綁定型別不同的 SQL 參數。
+3    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+4 fn lookup(c: &Connection, sku: &str) -> Result<Inventory> {   ｜ lookup 借用連線與 SKU 字串，成功回傳擁有資料的 Inventory。呼叫端可以傳入一般連線或交易的參照。
+5     c.query_row(   ｜ query_row 從查詢結果取第一列，以閉包解碼。查無資料時先產生 QueryReturnedNoRows，下方另行處理。
+6         "SELECT sku,available,held,sold FROM stock WHERE sku=?",   ｜ 用 sku 主鍵定位至多一列。SELECT 的四個欄位依序對應第 10 至 13 行，? 在 SQL 字串內代表佔位符。
+7         [sku],   ｜ [sku] 是單元素陣列，借用的字串會綁到第一個 SQL 參數，內容不參與 SQL 語法解析。
+8         |r| {   ｜ 閉包收到短暫的 &Row，只有查到列才執行。若欄位轉換失敗，內部的 ? 會先從閉包回傳。
+9             Ok(Inventory {   ｜ 在 rusqlite::Result 的成功分支建構 Inventory，資料列的借用不會保存在成品中。
+10                 sku: r.get(0)?,   ｜ 第 0 欄轉成由 Inventory 擁有的 String。即使之後關閉連線，品號仍可使用。
+11                 available: r.get(1)?,   ｜ 第 1 欄推導為 i64，代表目前可以再預約的件數。
+12                 held: r.get(2)?,   ｜ 第 2 欄是已預約但尚未成交的件數，與 available 分開讀取。
+13                 sold: r.get(3)?,   ｜ 第 3 欄是累計售出量。若資料型別無法解成 i64，這筆庫存不會以不完整的形式回傳。
+14             })   ｜ 完成 Inventory 並包進 Ok，形成列解碼閉包的成功回傳值。
+15         },   ｜ 結束傳給 query_row 的閉包，逗號分隔函式引數。這個位置的錯誤型別仍屬於 rusqlite。
+16     )   ｜ 查詢呼叫到此完整，結果是 rusqlite::Result<Inventory>，此處先保留查無資料的錯誤供下行判別。
+17     .optional()?   ｜ optional 只把查無列轉成 Ok(None)，有列則為 Ok(Some(...))。外面的 ? 將其他資料庫錯誤轉為領域錯誤。
+18     .ok_or(Error::Missing)   ｜ 對 Option<Inventory> 使用 ok_or，Some 取出庫存並包成 Ok，None 對應 Error::Missing。
+19 }   ｜ lookup 的尾端運算式已是領域 Result，呼叫端能區分查無此品與讀取故障。
+20–34　以三個有號差額和交易時間寫一筆流水
+20 pub(crate) fn record(   ｜ record 只公開給同一 crate，收貨與訂單模組可共用同一套流水欄位順序。
+21     c: &Connection,   ｜ 參數借用 Connection。傳入 &Transaction 時可透過 Deref 使用交易中的連線，但型別本身並未強制呼叫端開啟交易。
+22     id: &str,   ｜ id 借用收貨單號或訂單號，稍後存到流水的 reference 欄。
+23     kind: &str,   ｜ kind 以字串表示異動種類。Rust 型別接受任意 &str，合法值另由 ledger 的 CHECK 約束檢查。
+24     sku: &str,   ｜ sku 借用品號，與 id 和 kind 一起對應流水的唯一鍵。
+25     delta: [i64; 3],   ｜ 固定長度的 [i64; 3] 在編譯期要求三個有號增減量，順序為可用、預約、售出。
+26     now: i64,   ｜ now 由外層交易傳入，讓同一批異動共用秒數，不需逐列重讀時鐘。
+27 ) -> Result<()> {   ｜ Result<()> 表示只需知道寫入是否成功，呼叫端不會從這個方法拿到流水序號。
+28     let [da, dh, ds] = delta;   ｜ 陣列解構將三個數分別綁為 da、dh、ds。編譯器能檢查長度，無法判斷三項業務順序是否填反。
+29     c.execute(   ｜ execute 用來執行不回傳結果列的 SQL，接下來提供指令與參數。
+30         "INSERT INTO ledger(reference,kind,sku,da,dh,ds,at) VALUES(?,?,?,?,?,?,?)",   ｜ 明列七個目標欄位和七個佔位符，略過 INTEGER PRIMARY KEY 的 seq，交由 SQLite 分配序號。
+31         params![id, kind, sku, da, dh, ds, now],   ｜ params! 將字串與 i64 依序轉成可供 ToSql 綁定的參數，順序須與上一行相同。
+32     )?;   ｜ 執行 INSERT 後，? 會傳遞外鍵、唯一鍵等錯誤。成功時的受影響列數在這裡直接捨棄。
+33     Ok(())   ｜ 以 Ok(()) 表達這條 INSERT 已成功。外層交易仍須寫入邊界並提交。
+34 }   ｜ 結束 record，交易所有權仍在呼叫端，所以多個品項能一起提交或回滾。
+35–44　在開連線或取得寫入權之前驗證單號和品項
+35 impl Store {   ｜ 為已在 db.rs 定義的 Store 補上查庫存、收貨、讀流水及對帳方法。
+36     pub fn stock(&self, sku: &str) -> Result<Inventory> {   ｜ stock 共享借用 Store 和品號字串，成功時把整份庫存值移交呼叫端。
+37         validate_key(sku)?;   ｜ validate_key 先檢查長度為 1 至 48 位元組，且只含 ASCII 英數、連字號或底線，失敗就不開連線。
+38         lookup(&self.connect()?, sku)   ｜ self.connect()? 先取得臨時連線，再用 & 借給 lookup。查詢結果擁有自己的資料，不會借用這條連線。
+39     }   ｜ 結束公開查詢。格式不合法、查無資料與連線失敗有各自的錯誤路徑。
+40     /// 收貨單號可重試。回傳目前庫存，重送時庫存可能已和首次不同。   ｜ 文件註解提醒，冪等性保證相同收貨單不重複入帳，回應中的庫存可能已被其他交易改變。
+41     pub fn receive(&self, id: &str, line: &Line) -> Result<Inventory> {   ｜ receive 借用收貨單號和 Line，呼叫端在完成後仍保有原本的請求資料。
+42         validate_key(id)?;   ｜ 先檢查單號格式。若為空或含非法字元，直接回 Invalid，尚未取得寫入權。
+43         line.check()?;   ｜ Line::check 同時驗證 SKU 和 1 至 1,000,000 的件數範圍。即使重送也須先通過這一步。
+44         self.write(|tx, now| {   ｜ 將借用 id 與 line 的閉包交給 write，取得寫入權後才以 tx 和 now 呼叫它，讓查重與加庫存處於同一交易。
+45–58　用 Option、借用解構和相等比較辨認相同重送與單號衝突
+45             let old = tx   ｜ 以交易 tx 為查詢起點，old 的完整型別要看下方 query_row 和 optional 的組合。
+46                 .query_row("SELECT sku,qty FROM receipts WHERE id=?", [id], |r| {   ｜ 依單號查 receipts 並綁定 id。若已有紀錄，閉包會收到包含 sku 與 qty 的資料列。
+47                     Ok(Line {   ｜ 將舊收貨資料還原成與新請求相同的 Line 型別，待會能直接使用衍生的 PartialEq 比較。
+48                         sku: r.get(0)?,   ｜ 第 0 欄讀成擁有內容的 String，與請求中的品號各自獨立。
+49                         qty: r.get(1)?,   ｜ 第 1 欄按 Line.qty 推導為 i64。讀值失敗先從這個內層閉包傳出。
+50                     })   ｜ 兩欄都成功時，列解碼的結果為 Ok(Line)，稍後再處理查無資料的情況。
+51                 })   ｜ 查詢至此產生 rusqlite::Result<Line>，有紀錄與無紀錄要走不同的收貨流程。
+52                 .optional()?;   ｜ optional()? 解出 Option<Line> 並綁到 old。查無列是正常的新單，其他資料庫錯誤會結束外層工作閉包。
+53             let Line { sku, qty } = line;   ｜ 對 &Line 做結構解構，配對規則使 sku 為 &String、qty 為 &i64，避免搬走借來的品號。
+54             if let Some(saved) = old {   ｜ if let 只在 old 是 Some 時把舊 Line 移入 saved。None 會轉入第 58 行的新單分支。
+55                 if &saved != line {   ｜ &saved 與 line 都是 &Line，依值比較 sku 和 qty 兩個欄位。只要任一不同就拒絕沿用單號。
+56                     return Err(Error::Reused);   ｜ 從工作閉包回傳 Reused，write 會接到這個 Err 並離開交易，庫存和流水保持原狀。
+57                 }   ｜ 若舊資料完全相同，便跳過錯誤分支，也無須重新計算收貨容量。
+58             } else {   ｜ else 對應第 54 行的 if let，只有找不到舊收貨單時才執行下方的庫存增量更新。
+59–73　在同一交易內檢查容量、入庫、留憑證並讀回庫存
+59                 let n = tx.execute(   ｜ 由交易執行單一 UPSERT。成功時 n 會是受影響的資料列數，型別為 usize。
+60                     "INSERT INTO stock VALUES(?,?,0,0)   ｜ 多行 SQL 的第一段以表定順序插入 sku、收貨量、0、0。新 SKU 的預約與售出量從零開始。
+61                     ON CONFLICT(sku) DO UPDATE SET available=available+excluded.available   ｜ 若 sku 已存在，SQLite 以 excluded.available 代表原本打算插入的收貨量，將它加到現有可用量。
+62                     WHERE available+held+sold+excluded.available<=1000000000",   ｜ WHERE 只限制衝突更新，總量加上本次收貨不得超過十億。新列另受 Line::check 與資料表 CHECK 保護。
+63                     params![sku, qty],   ｜ 依照 SQL 的兩個佔位符綁定借用的 sku 和 qty，既有列更新時沿用同一組輸入。
+64                 )?;   ｜ 這裡才完成整條 UPSERT 呼叫。SQL 故障會經 ? 提前退出，成功且沒有改動資料時則得到 0。
+65                 if n == 0 {   ｜ 在目前的表結構和合法輸入下，既有列未通過容量條件時 n 為 0，這仍是 SQL 執行成功的結果。
+66                     return Err(Error::Capacity);   ｜ 回報 Error::Capacity，後面的收貨憑證與流水都不會寫入，這個新單號也尚未被占用。
+67                 }   ｜ 能繼續往下就表示本次收貨確實新增或更新了庫存列。
+68                 tx.execute("INSERT INTO receipts VALUES(?,?,?)", params![id, sku, qty])?;   ｜ 保存收貨單號和原始品項供日後查重。這一步若失敗，同一交易先前的庫存增加也會撤銷。
+69                 record(tx, id, "receive", sku, [*qty, 0, 0], now)?;   ｜ 用 *qty 複製出 i64，組成只增加可用量的三欄變化，並以同一個 tx 與 now 寫入 receive 流水。
+70             }   ｜ 新單路徑結束。原單重送且內容相同時會直接到下一行，不會再寫憑證或流水。
+71             lookup(tx, sku)   ｜ 在目前交易內查詢庫存，能讀到剛才的更新。這個 Result<Inventory> 是工作閉包的回傳值，查詢失敗也會中止提交。
+72         })   ｜ 閉包與 write 呼叫在此完整。write 仍須處理流水邊界與提交，最終 Result 作為 receive 的尾端運算式。
+73     }   ｜ receive 結束後，呼叫端拿到成功提交時所讀的庫存，或任一步驟傳出的錯誤。
+74–96　用序號逐頁讀流水，讓 collect 傳出讀列錯誤
+74     pub fn events(&self, after: i64) -> Result<Vec<Movement>> {   ｜ events 接受上次已讀的序號，回傳由呼叫端擁有的一頁 Movement。after 為 0 時從第一筆正序號開始。
+75         if after < 0 {   ｜ 先判斷游標是否為負值，避免非法位置進入資料庫查詢。
+76             return Err(Error::Invalid);   ｜ 負值回 Invalid。若 after 大於全部序號，稍後查詢則會成功回傳空向量。
+77         }   ｜ 合法游標才需要開啟這一頁所用的資料庫連線。
+78         let c = self.connect()?;   ｜ 每次呼叫會開一條新連線，所以相鄰兩頁可能看到不同時間點的已提交流水。
+79         let mut stmt = c.prepare(   ｜ 用 prepare 建立借用連線的 Statement，綁定為 mut 以便 query_map 操作查詢游標。
+80             "SELECT seq,reference,kind,sku,da,dh,ds,at   ｜ SELECT 明列八欄。三個數量欄 da、dh、ds 代表這筆異動的差額，可以是負數。
+81             FROM ledger WHERE seq>? ORDER BY seq LIMIT 100",   ｜ seq>? 排除上一頁最後一筆，依序號升冪最多取 100 筆。這裡沒有 OFFSET，也沒有依交易分組。
+82         )?;   ｜ prepare 至此完成。SQL 準備失敗會提前返回，尚未逐列建立 Movement。
+83         let rows = stmt.query_map([after], |r| {   ｜ 以 [after] 綁定游標並建立列映射迭代器。閉包會在下方 collect 推進迭代時為每一列執行。
+84             Ok(Movement {   ｜ 每筆結果列都要完整轉成 Movement 才會成為成功的迭代項目。
+85                 seq: r.get(0)?,   ｜ 第 0 欄讀成 i64 序號。下一頁使用最後一筆的 seq，不能假定序號恰好連續。
+86                 reference: r.get(1)?,   ｜ 第 1 欄為擁有內容的 String，保存原收貨單號或訂單號。
+87                 kind: r.get(2)?,   ｜ 第 2 欄保存 receive、held、confirmed 等事件種類，供追查同一張單的不同階段。
+88                 sku: r.get(3)?,   ｜ 第 3 欄讀出 SKU 字串，歷史重建會依此品號分組。
+89                 available: r.get(4)?,   ｜ 將第 4 欄 da 放進 Movement.available，例如預約 3 件會得到 -3。
+90                 held: r.get(5)?,   ｜ 將第 5 欄 dh 放進 Movement.held，同一次預約 3 件會得到 +3。
+91                 sold: r.get(6)?,   ｜ 將第 6 欄 ds 放進 Movement.sold。預約時是 0，確認售出 3 件時才是 +3。
+92                 at: r.get(7)?,   ｜ 第 7 欄是交易取樣的 Unix 秒。多列可能共用時間，所以翻頁使用 seq。
+93             })   ｜ 八欄轉換完才回 Ok(Movement)，任一 r.get 的 ? 都能讓目前項目回傳解碼錯誤。
+94         })?;   ｜ 結束映射閉包並檢查 query_map 的建立結果。rows 仍借用 stmt，後續讀列還可能出錯。
+95         Ok(rows.collect::<rusqlite::Result<_>>()?)   ｜ collect 指定外層為 rusqlite::Result，內層由回傳型別推導為 Vec<Movement>。遇首個錯誤即停止，? 轉成領域錯誤，避免回傳殘頁。
+96     }   ｜ 頁面資料已由向量持有，函式離開時可依序釋放查詢敘述與連線。
+97–105　將單一查詢的差異品號收集成有序清單
+97     /// 單一 SELECT 保持同一讀取快照，回報帳面和流水加總不同的品項。   ｜ 文件強調單一 SELECT 的一致讀取。實際 audit.sql 也會核對收貨憑證、訂單與流水明細。
+98     pub fn discrepancies(&self) -> Result<Vec<String>> {   ｜ discrepancies 成功時回傳發現差異的品號清單。空向量表示本次查核的規則都沒發現差異。
+99         let c = self.connect()?;   ｜ 為本次核對取得連線，整套 SQL 在這條連線的一次查詢中執行。
+100         let mut stmt = c.prepare(include_str!("audit.sql"))?;   ｜ include_str! 於編譯期嵌入 audit.sql，執行時 prepare。查詢同時比對三欄加總，以及預期與實際流水的雙向差集。
+101         Ok(stmt   ｜ 從可變 stmt 開始串接操作。外層 Ok 要等到下面兩個可能失敗的步驟都完成才會建立。
+102             .query_map([], |r| r.get(0))?   ｜ 查詢沒有外部參數，閉包只取第 0 欄 SKU。由方法的回傳型別能推導出每個值都是 String。
+103             .collect::<rusqlite::Result<_>>()?)   ｜ collect 收集成 rusqlite::Result<Vec<String>>，? 傳出讀列錯誤。SQL 的 UNION 與 ORDER BY 已負責去重及排序。
+104     }   ｜ 對帳結果可脫離連線供命令列使用。讀取故障會回 Err，與成功查得零筆差異有別。
+105 }   ｜ 這組 Store 方法到此結束，history.rs 可直接重用公開的 events 進行逐頁回放。
+同一張收貨單重送會再加庫存嗎
+每次先以 r 收 A 共 5 件，再預約 3 件。唯一參數由 r 或 n 加一位 ASCII 數字組成，r 是原單，n 是新單，0 用來觸發數量驗證。輸出依序為處理結果、A 的可用量、流水筆數。Python 和 Go 以單一 SKU 的單號表及可用量差額模擬，省略資料庫、鎖及容量檢查。Rust 在新暫存檔呼叫正式的 receive、hold、stock 和 events。總共至多三筆流水，一頁即可讀完。
+查不到一列 ｜ sqlite3 的 fetchone() 查無資料回 None，查詢失敗則拋出例外。單欄 SQL NULL 通常回 (None,)，仍有一列。 ｜ QueryRowContext 的錯誤延至 Scan 回報。用 errors.Is(err, sql.ErrNoRows) 辨認缺列，其他 error 仍須處理。 ｜ OptionalExtension::optional 將缺列轉成 Ok(None)。lookup 將 None 映成 Missing，receive 則把 None 當成新單。
+三欄異動的型別 ｜ tuple[int, int, int] 可供靜態工具檢查，執行時解構靠元素個數，綁入 SQLite 前還要注意整數範圍。 ｜ [3]int64 把長度納入型別，按值傳遞會複製三個數字。通常按索引取出再交給 ExecContext。 ｜ [i64; 3] 保證長度及數字型別，let [da, dh, ds] 一次解構。三欄都是同一型別，順序錯了仍能編譯。
+容量判斷和受影響列數 ｜ sqlite3.Cursor.execute 接收 SQL 與參數序列。直接執行這條無 RETURNING 的 UPSERT 後，可從 rowcount 判斷條件是否擋下更新。 ｜ ExecContext 先回傳 sql.Result 和 error。支援計數的驅動再以 RowsAffected() 回傳 int64 和另一個 error。 ｜ tx.execute 將列數放在 Result<usize> 中。? 處理 SQL 失敗，n == 0 另處理容量拒絕，兩條路徑都能使交易中止。
+重送請求的相等性 ｜ 用 dataclass 的預設相等比較可核對 sku、qty。若舊單與新單共用可變物件，原地修改會改寫比對基準。 ｜ 由 string 與 int64 組成的 Line 可直接用 == 比值。若拿兩個 *Line 用 ==，比較的是指標。 ｜ Line 衍生 PartialEq。&saved 與 line 的 == 或 != 依內容比較。對 &Line 解構後可用 *qty 取得數值而不搬走 String。
+集合與讀取錯誤 ｜ 遍歷 sqlite3.Cursor 可逐列處理，list(cursor) 則消耗整份查詢結果。迭代失敗會拋出例外。 ｜ 逐次呼叫 rows.Next()、rows.Scan()，迴圈結束還須檢查 rows.Err()，提早返回時以 defer rows.Close() 釋放資源。 ｜ query_map 的建立與逐列讀取各有 Result。collect::<rusqlite::Result<_>>() 遇錯停止，避免把讀到一半的向量誤當完整一頁。
+r5 ｜ ok 2 2 ｜ 舊單的品號和件數都相同，不再入庫。預約後的可用量為 5 減 3，流水仍只有收貨和預約。
+r4 ｜ reused 2 2 ｜ 4 件本身合法，但與原單的 5 件衝突，保留原庫存與兩筆流水。
+r0 ｜ invalid 2 2 ｜ 先驗證件數再比對舊單，0 件會被判為非法輸入。
+n5 ｜ ok 7 3 ｜ 內容相同但單號不同，屬於另一批收貨，可用量增加到 7，流水新增一筆。
+n1 ｜ ok 3 3 ｜ 新單合法收 1 件，可用量從 2 變 3，流水筆數也成為 3。
+n0 ｜ invalid 2 2 ｜ 即使單號還沒使用，0 件也不能入庫。
+python3 m05/main.py r5
+直接以 receipts[key] 取新單會觸發 KeyError。先用 in 檢查，再藉 and 的短路規則讀舊數量。
+Python · 同一張收貨單重送會再加庫存嗎架構圖
+CLI 參數 → Python 腳本
+Python 腳本（使用） → dict 成員查詢
+dict 成員查詢（資料） → 單號字典與差額串列
+dict 成員查詢（處理結果） → Python 腳本 · 彙整結果與庫存、流水
+Python 腳本 · 彙整結果與庫存、流水（列印） → 標準輸出
+Python · 同一張收貨單重送會再加庫存嗎流程圖
+準備舊單 r5 和預約 3 → 件數為零？
+件數為零？（是） → invalid
+件數為零？（否） → 單號已存在？
+單號已存在？（是） → 與原單內容相同？
+單號已存在？（否） → 入庫並增加流水
+與原單內容相同？（否） → reused
+與原單內容相同？（是） → ok
+入庫並增加流水 → ok
+invalid → 輸出狀態、可用量、筆數
+reused → 輸出狀態、可用量、筆數
+ok → 輸出狀態、可用量、筆數
+m05/main.py　｜　逐行導讀
+1 import sys   ｜ 透過標準庫 sys 取得命令列參數，這個單品號模型只需內建字典與串列。
+2    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+3 if len(sys.argv) != 2:   ｜ sys.argv[0] 是程式名稱，只有一份收貨請求時總長度應為 2。
+4     raise SystemExit("expected rN or nN")   ｜ 參數數量有誤時用帶訊息的 SystemExit 結束，避免把格式錯誤當成業務拒單。
+5 token = sys.argv[1]   ｜ 將唯一請求保留為 str，例如 r5。第一個字元表示單號，第二個表示件數。
+6 if len(token) != 2 or token[0] not in "rn" or token[1] not in "0123456789":   ｜ or 由左至右短路，長度正確才取字元。明列 ASCII 數字，避免 isdigit() 接受其他形式的數字符號。
+7     raise SystemExit("expected rN or nN")   ｜ 拒絕不合文法的參數。r0 仍符合文法，要到下面才判斷件數是否合法。
+8 key, qty = token[0], int(token[1])   ｜ 取出單號並以 int 轉換一位數字，解包後 key 為字串、qty 為整數。
+9 receipts = {"r": 5}   ｜ 用字典保存已完成的原單 r 與件數 5。因為所有請求都只收 A，無須在每張單重存品號。
+10 deltas = [receipts["r"], -3]   ｜ 用兩筆可用量差額表示先收 5 件再預約 3 件，此時 sum 為 2，len 為 2。
+11    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+12 if qty == 0:   ｜ 已知輸入只能是 0 至 9，其中唯一不符合收貨數量下限的是 0，先判斷它。
+13     state = "invalid"   ｜ 以 invalid 表示業務驗證失敗，既有憑證和差額串列都不變。
+14 elif key in receipts and receipts[key] != qty:   ｜ in 檢查字典的鍵。and 短路讓尚未登記的 n 不會執行 receipts[key]，避免 KeyError。
+15     state = "reused"   ｜ 舊單件數不同時回報 reused，例如 r4 要求改寫原本的 5 件。
+16 else:   ｜ 剩下的情況包含原單同量重送以及合法新單，兩者都應成功。
+17     if key not in receipts:   ｜ 再用 not in 區分真正的新單，只有新單能改動庫存。
+18         receipts[key] = qty   ｜ 以單號為鍵記錄此次數量，等同簡化的收貨憑證。
+19         deltas.append(qty)   ｜ append 原地加入一筆正差額。它回傳 None，因此不用把結果再賦給 deltas。
+20     state = "ok"   ｜ 縮排回到內層 if 外面，讓同單重送也會得到 ok，並保留現有兩筆差額。
+21 print(state, sum(deltas), len(deltas))   ｜ 以差額總和重建當前可用量，以串列長度計算流水筆數。print 用空格分欄並補上一個換行。
+go run -buildvcs=false -mod=readonly ./m05 r5
+map 缺鍵會讀到 int 零值。保留 found 布林值，並讓 qty == 0 的分支優先，避免將 r0 誤報為內容衝突。
+Go · 同一張收貨單重送會再加庫存嗎架構圖
+CLI 參數 → Go main
+Go main（使用） → map 雙回傳值
+map 雙回傳值（資料） → 單號映射與差額切片
+map 雙回傳值（處理結果） → Go main · 彙整結果與庫存、流水
+Go main · 彙整結果與庫存、流水（列印） → 標準輸出
+Go · 同一張收貨單重送會再加庫存嗎流程圖
+準備舊單 r5 和預約 3 → 件數為零？
+件數為零？（是） → invalid
+件數為零？（否） → 單號已存在？
+單號已存在？（是） → 與原單內容相同？
+單號已存在？（否） → 入庫並增加流水
+與原單內容相同？（否） → reused
+與原單內容相同？（是） → ok
+入庫並增加流水 → ok
+invalid → 輸出狀態、可用量、筆數
+reused → 輸出狀態、可用量、筆數
+ok → 輸出狀態、可用量、筆數
+m05/main.go　｜　逐行導讀
+1 package main   ｜ 宣告可執行套件 main，下方同名函式是進入點。
+2    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+3 import (   ｜ 用群組匯入載入輸出、命令列和數值解析所需的標準庫。
+4 	"fmt"   ｜ fmt 負責把狀態字串和兩個計數印成一行。
+5 	"os"   ｜ os.Args 持有程式名稱及呼叫端傳入的參數。
+6 	"strconv"   ｜ strconv 提供 Atoi，能同時回傳 int 與解析錯誤。
+7 )   ｜ 結束匯入清單，整個範例只在記憶體中保存憑證和差額。
+8    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+9 func main() {   ｜ main 沒有形式參數，程式從 os.Args 取得輸入。
+10 	if len(os.Args) != 2 || len(os.Args[1]) != 2 {   ｜ 先查參數數量，再依 || 短路規則檢查請求恰有兩個位元組，避免索引越界。
+11 		panic("expected rN or nN")   ｜ 對範例文法以外的呼叫明確報錯，和後面的 invalid 業務結果分開。
+12 	}   ｜ 能通過這一關才可以安全地對第二個引數取兩段切片。
+13 	token := os.Args[1]   ｜ 短變數宣告把命令列字串綁到 token。
+14 	key := token[:1]   ｜ [:1] 取出第一個位元組構成的字串。接受的 r、n 都是 ASCII，下一步還會驗證此值。
+15 	qty, err := strconv.Atoi(token[1:])   ｜ token[1:] 只剩一個位元組。Atoi 將它轉為 int，並把失敗原因放進 err。
+16 	if err != nil || (key != "r" && key != "n") {   ｜ 若解析失敗或單號同時不等於 r、n 就拒絕。單獨一個正負號也無法解析為數量。
+17 		panic("expected rN or nN")   ｜ 格式不合時以 panic 報錯，程式不會輸出模擬的收貨結果。
+18 	}   ｜ 此後 qty 只可能為 0 至 9，足以用 int 表示而無溢位疑慮。
+19 	receipts := map[string]int{"r": 5}   ｜ 建立 map[string]int，記住單號 r 已替 A 收過 5 件。這個模型固定只有 A。
+20 	deltas := []int{receipts["r"], -3}   ｜ 建立可用量增減切片，先記收貨正數再記預約負數，預約後的可用量為 2。
+21 	old, found := receipts[key]   ｜ 查 map 時同時取得數值和存在旗標。查無 n 時 old 為零、found 為 false。
+22 	state := "ok"   ｜ 先把狀態設為 ok。原單完全相符會保留這個值，也不執行新增動作。
+23 	switch {   ｜ 無條件式的 switch 依序比對布林分支，第一個成立的分支執行完就離開。
+24 	case qty == 0:   ｜ 先處理不符合正數條件的 0 件，優先於單號衝突。
+25 		state = "invalid"   ｜ invalid 只更新狀態，不會把零件數寫成新流水。
+26 	case found && old != qty:   ｜ 只有確實找到舊單且數量不同才算衝突。新單找不到時的零值無須拿來判斷。
+27 		state = "reused"   ｜ 將業務結果改成 reused，保留舊憑證和原有差額。
+28 	case !found:   ｜ 尚未登記且通過數量檢查的請求會進入新單分支。
+29 		receipts[key] = qty   ｜ 以新單號登記收貨量，保留日後可以查重的依據。
+30 		deltas = append(deltas, qty)   ｜ append 可能更換底層陣列，回傳切片的長度也會增加，所以要重新賦回 deltas。
+31 	}   ｜ 結束分支。原單重送若數量相同，不會命中任何 case，庫存自然不變。
+32 	available := 0   ｜ 把可用量累計器初始化為 int 的零值。
+33 	for _, delta := range deltas {   ｜ range 以順序讀取各筆差額，用 _ 捨棄目前的索引。
+34 		available += delta   ｜ 將正的收貨量和負的預約量都加進同一個累計器。
+35 	}   ｜ 迴圈結束時已套用目前存在的每一筆流水。
+36 	fmt.Println(state, available, len(deltas))   ｜ Println 以空格分隔狀態、可用量和差額筆數，方便與另外兩種語言逐欄核對。
+37 }   ｜ main 正常返回代表程式順利完成。業務拒單也能印出未變動的庫存。
+cargo run --locked --quiet --bin m05 -- r5
+若對第二次 receive 直接使用 ?，預期中的 Reused 與 Invalid 會讓實驗提前退出。用 match 辨認這兩種結果，其他錯誤仍向上傳遞。
+Rust · 同一張收貨單重送會再加庫存嗎架構圖
+CLI 參數 → Rust main
+Rust main（呼叫） → Store::receive
+收貨單、庫存與流水（資料） → Store::receive
+Store::receive（收貨結果） → Rust main · 彙整結果與庫存、流水
+Rust main · 彙整結果與庫存、流水（列印） → 標準輸出
+harbor 函式庫（提供） → Store::receive
+Rust main · 彙整結果與庫存、流水（stock、events） → 收貨單、庫存與流水
+Rust · 同一張收貨單重送會再加庫存嗎流程圖
+準備舊單 r5 和預約 3 → 件數為零？
+件數為零？（是） → invalid
+件數為零？（否） → 單號已存在？
+單號已存在？（是） → 與原單內容相同？
+單號已存在？（否） → 入庫並增加流水
+與原單內容相同？（否） → reused
+與原單內容相同？（是） → ok
+入庫並增加流水 → ok
+invalid → 輸出狀態、可用量、筆數
+reused → 輸出狀態、可用量、筆數
+ok → 輸出狀態、可用量、筆數
+m05/main.rs　｜　逐行導讀
+1 use harbor::{   ｜ 從正式 harbor 套件匯入這個實驗需要的服務入口與領域型別。
+2     Store,   ｜ Store 提供實際的收貨、預約、庫存和流水查詢方法。
+3     domain::{Error, Hold, Line},   ｜ Error 用於區分業務失敗，Hold 表示預約，Line 則是收貨與預約共用的品項。
+4 };   ｜ 結束分組匯入，下一段把所有品號固定為 A。
+5 fn line(qty: i64) -> Line {   ｜ 讓同一個輔助函式接受 i64 數量，每次建立一份新的 Line。
+6     Line {   ｜ 用結構常值準備回傳值，兩個欄位都由本次呼叫提供。
+7         sku: "A".into(),   ｜ 將字串常值轉成 Line 所擁有的 String，符合正式 API 的品號型別。
+8         qty,   ｜ 使用同名欄位簡寫，把參數 qty 填進數量欄位。
+9     }   ｜ 完成 Line 尾端運算式，沒有分號就能將它當作函式結果。
+10 }   ｜ 呼叫端取得這份品項的所有權，可短暫借用或移進預約清單。
+11 fn main() -> Result<(), Box<dyn std::error::Error>> {   ｜ main 以盒裝錯誤統一處理輸入解析、暫存目錄和業務操作的失敗，成功值為 ()。
+12     let mut args = std::env::args().skip(1);   ｜ 跳過命令列中的程式名稱，保留可變迭代器供 next 消耗。
+13     let token = args.next().ok_or("expected rN or nN")?;   ｜ 缺少參數時用 ok_or 產生錯誤，? 讓 main 提前結束。成功時 token 是擁有內容的 String。
+14     if args.next().is_some() || token.len() != 2 || !token.is_ascii() {   ｜ 檢查沒有多餘參數、長度恰為兩個位元組且都是 ASCII，確保後面可安全從位元組 1 分割。
+15         return Err("expected rN or nN".into());   ｜ 不符合基本格式就提前回 Err，尚未開啟任何資料庫。
+16     }   ｜ 通過檢查後，只剩單號和一位可能表示數量的字元。
+17     let (key, digit) = token.split_at(1);   ｜ split_at(1) 從原字串借出兩個 &str，無須配置新的單號或數量字串。
+18     if !matches!(key, "r" | "n") {   ｜ matches! 以兩個字串模式檢查單號是否屬於本實驗允許的 r 或 n。
+19         return Err("expected r or n".into());   ｜ 非預期單號走命令列錯誤，不會被傳入 Harbor。
+20     }   ｜ 單號驗證到此結束。r 對應舊單，n 對應新單。
+21     let qty: i64 = digit.parse()?;   ｜ 由左側型別推導 parse::<i64>()，非數字會返回解析錯誤，合法的 0 則保留給領域層驗證。
+22     let dir = tempfile::tempdir()?;   ｜ 建立獨立暫存目錄並保留 dir。讓它存活到 main 結束，避免後續連線找不到檔案。
+23     let db = Store::with_clock(dir.path().join("demo.db"), || 100)?;   ｜ 在該目錄建立全新的 Harbor 庫。非捕捉閉包固定回傳第 100 秒，確保預約仍在有效期內。
+24     db.receive("r", &line(5))?;   ｜ 以 r 收 A 共 5 件。&line(5) 短暫借用臨時 Line，這次成功會新增第一筆流水。
+25     db.hold(Hold {   ｜ 直接把接下來組裝的 Hold 移入正式的 hold 方法，準備改變收貨後的庫存。
+26         id: "o".into(),   ｜ 預約使用獨立的訂單編號 o，與原收貨單 r 分開追蹤。
+27         ttl: 60,   ｜ 期限設為 60 秒，以固定時鐘計算會在第 160 秒到期。
+28         lines: vec![line(3)],   ｜ 建立只有一項的 Vec<Line>，預約 3 件 A。
+29     })?;   ｜ 完成預約呼叫並檢查結果。此時 A 有 2 件可用和 3 件預約，流水共兩筆。
+30     let state = match db.receive(key, &line(qty)) {   ｜ 把實驗輸入交給正式 receive，再依 Result 分支。這裡刻意保留錯誤值供 match 判別。
+31         Ok(_) => "ok",   ｜ Ok(_) 同時包含合法的新單與原單同量重送，庫存稍後統一重新查詢。
+32         Err(Error::Reused) => "reused",   ｜ 已有單號但內容不同會匹配 Reused，輸出對應的狀態字串。
+33         Err(Error::Invalid) => "invalid",   ｜ 數量為 0 會先被 Line::check 拒絕，因此 r0 也會走 Invalid。
+34         Err(e) => return Err(e.into()),   ｜ 其餘失敗轉成 main 接受的盒裝錯誤並提前退出，避免把資料庫故障當作正常拒單。
+35     };   ｜ match 是運算式，前三個分支把字串切片交給 state，提早返回的分支無須產生字串。
+36     let available = db.stock("A")?.available;   ｜ 透過正式 stock 重讀 A 的目前可用量，成功、重送和拒絕都採用相同查核方式。
+37     let count = db.events(0)?.len();   ｜ 從序號 0 之後讀取一頁並取長度，範例至多三筆，低於正式 API 的單頁上限 100。
+38     println!("{state} {available} {count}");   ｜ 按固定順序印出狀態、可用量和流水筆數，可核對重送有沒有重複加庫存。
+39     Ok(())   ｜ 回 Ok(()) 表明已順利完成本次觀察，預期中的拒單也能正常結束。
+40 }   ｜ main 結束時先釋放 Store，再由暫存目錄守衛清理該次實驗的檔案。
+除錯　資料庫查詢出錯也被當成新單 ｜ 把第 52 行改成 .ok() 會把任何 rusqlite 錯誤丟棄，連 SQL 拼錯或欄位解碼失敗都得到 None。 ｜ 保留 optional()?，它只接受查無列的情況。在測試副本將第 49 行改讀不存在的索引 2，先收 A 十件再重送同單。斷言錯誤為 Error::Storage(rusqlite::Error::InvalidColumnIndex(2))。若改用 .ok()，舊單誤走入庫分支，在第 68 行因 receipts 主鍵衝突而回傳另一種 Storage。只核對外層型別或最終庫存看不出差別。
+除錯　重送的回應與第一次不同，就再加一次收貨量 ｜ 第 54 至 58 行用完整 Line 判定請求相同，第 71 行讀的是當前庫存，期間可能已發生預約。 ｜ 核對數量與流水筆數。retry_after_time_and_stock_changed 先收 10 再預約 3，重送應得到可用 7、預約 3，流水仍為兩筆。
+除錯　商品已售出後仍無法再收一件 ｜ 第 62 行限制的是可用、預約、已售三欄總量。從預約轉成已售不會騰出容量。 ｜ 照 held_and_sold_both_count_toward_capacity 建立總量十億的品項，應拒絕新單並容許重送舊單，核對最後一次提交序號仍為 1003。
+除錯　達到容量上限時新增了無對應庫存的收貨單 ｜ ON CONFLICT 的更新條件不成立時，第 64 行拿到的是 Ok(0)。只檢查 ? 會漏掉這個正常執行但未更新的分支。 ｜ 保留第 65 至 67 行的零列判斷。對已滿的 SKU 送一筆新單，應回 Capacity，並確認 receipts 無該單、events 無新列。
+除錯　第二頁跳過一筆或出現重複事件 ｜ 第 81 行的 seq>? 是嚴格大於。若傳入末筆序號加一，剛好相鄰的下一筆會被跳過。若改用 >=，上一頁末筆又會出現。 ｜ 原樣傳回上一頁的最後一個 seq。two_pages_and_two_batches 的兩頁應各有 100、4 筆，第二頁第一筆序號是 101。
+除錯　只比對庫存加總，漏掉錯誤單據 ｜ 第 100 行嵌入的 audit.sql 也比對訂單和收貨憑證應產生的變動。只對帳面和流水求差，無法發現單據被單獨改寫。 ｜ 重現 audit_compares_documents_too。改 A 收貨單後應列出 A，再把含 A、B 的已取消訂單改成已確認，應列出 A 與 B。
+先把 A 的總量加到十億。再以全新的單號 x 收 A 一件被拒後，改用同一個 x 收尚不存在的 B 一件，應回 Reused 嗎？
+在這兩次請求之間沒有其他人使用 x 的前提下，第二次應成功，B 可用量為 1。第一次在第 66 行就回 Capacity，尚未執行第 68 行，所以 receipts 沒有 x。可核對流水只新增 B 的一筆。

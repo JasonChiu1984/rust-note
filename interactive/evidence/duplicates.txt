@@ -1,0 +1,2 @@
+frozen malformed rows rejected 96 / 96 duplicate keys rejected 0 / 24
+draft malformed rows rejected 96 / 96 duplicate keys rejected 24 / 24

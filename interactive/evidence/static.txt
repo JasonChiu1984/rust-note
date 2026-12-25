@@ -1,0 +1,5 @@
+    Checking harbor v0.1.0 (/workspace/scratch/recheck/frozen/harbor)
+    Checking harbor-modules v1.0.0 (/workspace/scratch/recheck/frozen/harbor/modules)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.37s
+all modules verified
+Format, Clippy, go vet, go mod verify OK

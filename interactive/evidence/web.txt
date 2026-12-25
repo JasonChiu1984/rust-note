@@ -1,0 +1,6 @@
+preselected hash (offline set_content), row anchor, computed color rgb(83, 107, 121)
+clipboard denied, fallback selected original orders.rs
+48 files 1933 lines matched, 96 SVG, 66 case buttons, no broken anchor
+66 button results + all 198 command argument updates verified
+84 mobile panels fit 375 px. Case switch, source anchors, quiz, search OK
+SVG bounds []

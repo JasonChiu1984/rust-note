@@ -1,0 +1,291 @@
+runtime|阻塞工作與許可生命週期|23|取消等待請求後，許可是否已經回到池中？|cargo test --locked --test http saturated_then_recovered|八席占用時回 503，取消一個等待者仍滿載，實際工作完成後回 200。
+主冊章號 23
+沿用 tests/http.rs 的 saturated_then_recovered。八個 run 都在第 33 行拿到許可，第 38 行的閉包各送出就緒通知後等待放行。此時 GET /events/0 走到第 34 行就回 Busy，HTTP 層回 503。取消其中一個等待任務，只會讓它放棄第 40 行的等待，對應閉包仍在執行，第 37 行的 _guard 仍在，因此再查也是 503。放行其中一個閉包後，它在第 39 行離開作用域才歸還一張許可。趁另七個仍被阻塞時再次查詢，請求已能取得該名額，空資料庫回 200 與空陣列。測試用短暫輪詢等歸還完成，避免假定傳送放行訊號就已完成釋放。
+同一個 Service 及其副本合計最多持有八張許可，含已排入阻塞池、尚未開始的工作。這個上限不涵蓋尚在讀取 HTTP 內容的請求、獨立建立的 Service 或其他程序。Arc 複製只增加原子計數，Store 複製則需複製路徑。讀寫和背景清理共用名額，SQLite 仍限制同一資料庫同時只有一個寫入者。每批 sweep 最多選 50 張訂單，耗時還取決於明細數、鎖與磁碟。持續滿載時清理可能一再收到 Busy，兩秒週期無法保證逾期後兩秒內完成釋放。
+阻塞工作與許可生命週期架構圖
+HTTP 工作 → Service::run
+定時 worker（清理） → Service::run
+Service::run（試取許可） → Arc<Semaphore>
+Arc<Semaphore>（移交OwnedSemaphorePermit） → spawn_blocking
+spawn_blocking（執行閉包） → Store
+spawn_blocking（工作結果） → JoinHandle
+oneshot 停止（通知） → 定時 worker
+阻塞工作與許可生命週期流程圖
+呼叫 run → 立即有許可？
+立即有許可？（否） → Busy
+立即有許可？（是） → 閉包取得許可與 Store
+閉包取得許可與 Store → 執行同步操作
+執行同步操作（返回或展開） → 釋放許可
+釋放許可（等待者仍在） → 任務成功加入？
+任務成功加入？（否） → Internal
+任務成功加入？（是） → 交回內層 Result
+../src/runtime.rs　｜　逐行導讀
+1–11　分清領域結果、同步工具和 Tokio 排程工具的來源
+1 use crate::{   ｜ 從目前的函式庫 crate 根目錄分組匯入名稱，這些路徑在編譯期解析。
+2     Store,   ｜ lib.rs 重新匯出了 Store，這裡可直接使用它，無須公開 db 模組。
+3     domain::{Error, Result},   ｜ 同時取用領域錯誤 Error 與別名 Result，後文的 Result<T> 皆以這個 Error 為失敗型別。
+4 };   ｜ 結束 crate 名稱清單。匯入 Store 不會開啟資料庫。
+5 use std::{sync::Arc, time::Duration};   ｜ Arc 以原子計數讓多個任務共同持有同一資源，Duration 表示時間長度，用於設定清理週期。
+6 use tokio::{   ｜ 開始列出 Tokio 提供的同步、排程與計時工具。
+7     sync::{Semaphore, oneshot},   ｜ Semaphore 控制名額，oneshot 模組提供一次性的停止通知，兩者各管一種協調需求。
+8     task::spawn_blocking,   ｜ spawn_blocking 將同步閉包交給阻塞工作執行緒池，適合可能等待檔案或 SQLite 鎖的操作。
+9     time::{MissedTickBehavior, interval},   ｜ interval 建立週期計時器，MissedTickBehavior 列舉定義跟不上週期時如何排定下一次。
+10 };   ｜ 結束 Tokio 匯入。主程式與測試會分別建立執行環境，這裡尚未排程任何工作。
+11    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+12–23　沿著 Clone 追蹤每個服務副本擁有哪些資料、共享哪些名額
+12 #[derive(Clone)]   ｜ 由編譯器產生逐欄呼叫 clone 的實作。Store 複製路徑與時鐘函式指標，Arc 只增加共享資源的強參照數。
+13 pub struct Service {   ｜ 公開 Service 型別，讓路由與背景清理工作使用同一套資料庫存取規則。
+14     store: Store,   ｜ 私有欄位擁有一份 Store，保存開啟連線所需的資料，沒有長期持有 rusqlite::Connection。
+15     slots: Arc<Semaphore>,   ｜ 私有欄位以 Arc 包住 Semaphore，複製服務後所有副本仍要向同一處申請名額。
+16 }   ｜ 結束結構定義。其他模組不能自行拆換私有欄位，通常由 new 建立初值。
+17 impl Service {   ｜ 為 Service 定義固有方法，無須另行匯入 trait 就能呼叫。
+18     pub fn new(store: Store) -> Self {   ｜ new 是關聯函式，按值取得 store，回傳型別 Self 在此指 Service。
+19         Self {   ｜ 開始組裝要回傳的 Service，這個結構常值是函式的尾端表達式。
+20             store,   ｜ 欄位簡寫等同把同名參數移入 store 欄位，不會額外複製路徑。
+21             slots: Arc::new(Semaphore::new(8)),   ｜ 以 8 為初始許可數建立信號量，再由 Arc 共同持有。若分別呼叫兩次 new，兩組名額就彼此獨立。
+22         }   ｜ 完成常值且沒有加分號，組裝好的服務即為 new 的回傳值。
+23     }   ｜ 結束建構函式。持有服務本身不占任何許可。
+24–35　讀懂泛型閉包的跨執行緒條件與立即拒絕滿載工作的分支
+24     /// 許可證跟著阻塞任務走，HTTP 客戶端斷線也不會提早歸還。   ｜ 三斜線把這條生命週期保證附在 run 的文件上。第 36–38 行負責實現它。
+25     pub async fn run<T, F>(&self, f: F) -> Result<T>   ｜ run 借用服務並取得閉包 f。呼叫 async fn 產生 Future，輪詢才開始執行，完成後得到領域 Result<T>。
+26     where   ｜ 用 where 分列泛型約束，讓編譯器在每個呼叫點檢查哪些值可跨執行緒傳遞。
+27         T: Send + 'static,   ｜ 成功值 T 要能送回等待端。'static 排除對短命資料的借用，擁有資料的 Vec<Movement> 仍能在用完時正常釋放。
+28         F: FnOnce(Store) -> Result<T> + Send + 'static,   ｜ F 能以轉移所有權的方式被呼叫一次，取得 Store 並回傳 Result<T>。Send 與 'static 讓閉包能移交執行緒池，即使請求先結束也安全。
+29     {   ｜ 進入 run 的執行主體。第一步先決定能否接納工作，避免滿載時仍把它排入池中。
+30         let permit = self   ｜ 從借用的 self 開始一串呼叫，整串到第 34 行成功後，才把許可綁定為 permit。
+31             .slots   ｜ 存取服務共用的 slots，接下來需要的是能獨立於這次借用存活的 Arc。
+32             .clone()   ｜ 複製 Arc 控制代碼，保留服務自己的原件，兩者指向同一個剩餘計數。
+33             .try_acquire_owned()   ｜ try_acquire_owned 消耗這份 Arc，立即嘗試取一張 OwnedSemaphorePermit。無空位或信號量已關閉都會立即失敗。
+34             .map_err(|_| Error::Busy)?;   ｜ map_err 忽略 TryAcquireError 的細分原因並統一轉成 Busy。問號使失敗直接返回，成功則取出許可。
+35         let store = self.store.clone();   ｜ 已經取得名額才複製 Store，令阻塞工作擁有路徑與時鐘，無須借用正在處理請求的 Service。
+36–42　沿著許可的所有權理解取消行為，拆開 JoinError 與領域錯誤
+36         spawn_blocking(move || {   ｜ spawn_blocking 接收無參數 move 閉包並排程，傳回 JoinHandle。閉包取得 permit、f 和 store，工作可在等待端執行 await 前啟動。
+37             let _guard = permit;   ｜ _guard 是具名綁定，底線前綴只抑制未使用警告。它持有許可直到閉包離開作用域，等待端中途放棄也無法提早歸還。
+38             f(store)   ｜ 在阻塞執行緒上把 Store 交給 f。尾端表達式直接產生 Result<T>，所以庫存不足等錯誤能原樣送回。
+39         })   ｜ 關閉閉包與 spawn_blocking 呼叫。閉包實際返回或恐慌展開時，_guard 的 Drop 歸還許可，與等待端何時讀到結果無關。
+40         .await   ｜ 非同步等待 JoinHandle，得到外層 std::result::Result<Result<T>, JoinError>。等待期間 Tokio 可排程其他任務。
+41         .map_err(|_| Error::Internal)?   ｜ 只把外層 JoinError 轉為 Internal，再用一個問號取出內層 Result<T>。例如 f 回傳 Err(Missing) 時，run 仍回傳 Missing。
+42     }   ｜ 結束 run，尾端留下的領域結果直接交給呼叫者，無須再包一層 Ok。
+43–58　從 select! 的輪詢順序判斷何時能停止、何時會等清理完成
+43     pub async fn worker(self, mut stop: oneshot::Receiver<()>) {   ｜ worker 按值取得服務，適合移入 tokio::spawn。接收端載荷為單位值 ()，mut 允許在每一輪重新可變借用它。
+44         let mut timer = sweep_timer();   ｜ 建立一次 Interval，保留跨迴圈的排程基準。每輪重建會反覆遇到立即就緒的第一拍。
+45         loop {   ｜ loop 持續等候停止訊號或下一次清理，只有停止分支明確跳出。
+46             tokio::select! {   ｜ tokio::select! 在同一任務中輪詢兩個候選 Future。選出一支後，這一輪其餘候選會被丟棄。
+47                 biased;   ｜ biased 指定由上到下輪詢。兩支同時就緒時，排在前面的停止通知取得優先權。
+48                 _=&mut stop => break,   ｜ 只借用接收端，讓計時器先勝出時仍可在下輪重用。萬用模式同時接受收到 () 和傳送端已關閉，兩者都跳出 loop。
+49                 _=timer.tick()=>match self.run(|s|s.sweep()).await{   ｜ 計時器勝出後才等待 run 執行一次 sweep，回傳 Result<usize>。此時已進入分支本體，未完成前不再輪詢停止訊號。
+50                     Ok(0)=>{},   ｜ 這批成功處理零張訂單就執行空區塊，讓定期空掃保持安靜。
+51                     Ok(n)=>eprintln!("expired={n}"),   ｜ 前一支已排除零，所以 n 是本次成功釋放的訂單數。用 eprintln! 寫到標準錯誤，與命令輸出分開。
+52                     Err(err)=>eprintln!("sweep failed: {err:?}")   ｜ 用 Debug 記錄失敗，包含名額用盡的 Busy。這一輪不重試，也不會因一次錯誤讓清理任務結束。
+53                 }   ｜ 結束清理結果的 match，各支皆產生單位值 ()，後續可進入下一輪。
+54             }   ｜ 結束 select!，計時分支完成後才有機會再次檢查停止通知。
+55         }   ｜ 關閉 loop。一般清理完成會回到第 46 行，停止分支的 break 則離開此處。
+56     }   ｜ worker 正常結束時回傳 ()，隨之釋放計時器、接收端和此任務擁有的服務副本。
+57 }   ｜ 結束 Service 的方法定義，以下計時器工廠可由模組內測試直接呼叫。
+58    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+59–64　讓慢速清理後的下一拍對齊原有週期
+59 fn sweep_timer() -> tokio::time::Interval {   ｜ 私有同步函式回傳 Tokio 的 Interval。建立時需要已啟用時間功能的 Tokio 執行環境。
+60     let mut timer = interval(Duration::from_secs(2));   ｜ 以兩秒作為期間。第一拍立即就緒，其後預定時刻依序為起點加 2 秒、4 秒、6 秒。
+61     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);   ｜ 改用 Skip。已經到期的當前一拍仍會交付，明顯落後時下一拍直接對齊原週期的未來刻度，省略中間欠下的拍數。
+62     timer   ｜ 以尾端表達式把設定好的計時器移交呼叫者，保留原來的起點。
+63 }   ｜ 結束計時器工廠。這裡只負責排程設定，取下一拍仍要呼叫 tick 並等待。
+64    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+65–76　用暫停的時鐘區分預定時刻與實際取到通知的時刻
+65 #[cfg(test)]   ｜ 條件編譯只在此 crate 的測試組態納入下方測試，正式建置無需測試用的時間控制 API。
+66 #[tokio::test(start_paused = true)]   ｜ Tokio 測試巨集建立啟用暫停時間的單執行緒執行環境，Cargo.toml 的測試依賴提供 test-util 功能。
+67 async fn skip_after_slow_sweep() {   ｜ 這項非同步測試單獨驗證慢速清理後的計時行為，可把資料庫和作業系統排程的變異排除在外。
+68     use tokio::time::{Duration, Instant, advance};   ｜ 區域匯入時間長度、Tokio 的單調時刻與推進虛擬時間的函式。advance 不會改變 Store 讀取的系統時間。
+69     let start = Instant::now();   ｜ 以目前暫停的 Instant 定義起點，之後所有斷言都相對於它計算。
+70     let mut ticks = sweep_timer();   ｜ 取得與正式 worker 相同設定的計時器。tick 需可變借用以記住下一個預定時刻。
+71     assert_eq!(ticks.tick().await, start);   ｜ 等待第一拍，斷言傳回的預定時刻等於起點，避免把第一次清理誤排到兩秒後。
+72     advance(Duration::from_secs(5)).await;   ｜ 把虛擬時間推進五秒，模擬第一批工作耗時過長，期間沒有再呼叫 tick。
+73     assert_eq!(ticks.tick().await, start + Duration::from_secs(2));   ｜ 此時取到的是原訂第 2 秒的那一拍，回傳值記錄預定時刻，呼叫當下已到第 5 秒。
+74     assert_eq!(Instant::now(), start + Duration::from_secs(5));   ｜ 再讀時鐘確認仍在第 5 秒。上一個到期的 tick 立即完成，時鐘也沒有倒退。
+75     assert_eq!(ticks.tick().await, start + Duration::from_secs(6));   ｜ 再次等待時，測試執行環境可在閒置時自動推進時間。第 4 秒被略過，下一拍落在第 6 秒，排除補發與從第 5 秒重算兩種行為。
+76 }   ｜ 結束測試。若有人改回預設 Burst，第 75 行會先取到第 4 秒而使斷言失敗。
+八張許可用完後，何時能再申請？
+傳一個由小寫 a、r 組成的字串，實驗範圍為 1 至 32 字元。每個 a 立即申請一張許可，成功記 A、已滿記 B。每個 r 歸還一張已持有的許可，成功記 R、沒有可還的記 E。從八張空閒許可開始，每一步只輸出一個字母，最後串成一行。Rust 沿用 runtime.rs 的 Arc<Semaphore> 與 try_acquire_owned，暫時以向量代替持有許可的工作。三語都按順序操作，不啟動執行緒或存取資料庫。取消等待的真實併發情境另見 tests/http.rs 的 saturated_then_recovered。
+同步資料庫工作移出非同步排程器 ｜ asyncio.to_thread(f, arg) 回傳協程，等待或排程後才提交給執行緒池。sqlite3 預設檢查建立連線的執行緒，可在工作函式內開啟並關閉連線。 ｜ database/sql 的 *sql.DB 管理連線池，可由多個 goroutine 使用。ExecContext 是否能中途取消底層執行仍取決於驅動程式。 ｜ 第 36 行把擁有 Store 的閉包交給 spawn_blocking，實際操作按需開連線。Send 與 'static 在編譯期限制跨執行緒傳值，已開始的同步工作仍要自行完成。
+滿載時立即回覆 ｜ asyncio.Semaphore.acquire() 預設等待。若要立即拒絕，可在事件迴圈以 asyncio.Queue.get_nowait() 領取預放的令牌，處理 QueueEmpty，並在工作確實完成後歸還。 ｜ 容量八的 chan struct{} 可用 select 配合 default 嘗試送入。成功後在工作函式 defer 接收一個值，失敗時即回報過載。 ｜ 第 33 行直接用 try_acquire_owned。許可可移入閉包，由 Drop 歸還。Busy 代表本次未取得名額，呼叫端可將它映射成 503。
+取消等待與歸還資源 ｜ 取消等待 to_thread 的 Task，執行緒上的函式可能仍在跑。若僅靠外層 async with 釋放名額，計數就可能提早減少。跨執行緒回到事件迴圈可用 loop.call_soon_threadsafe。 ｜ ctx.Done() 通知呼叫者停止等待。背景 goroutine 仍需合作處理取消，釋放名額的 defer 應放在實際工作內。 ｜ 等待端丟棄 JoinHandle 會讓它與工作脫離。第 37 行把名額的生命週期綁在阻塞閉包，讓取消等待與工作完成可分開發生。
+停止通知與同時就緒 ｜ asyncio.wait 搭配 FIRST_COMPLETED 可能一次拿到多個已完成 Task。可先檢查停止任務，並自行取消、等待無需繼續的候選。 ｜ select 在多個可執行分支間做偽隨機選擇。若要求停止優先，可在處理計時通知前再檢查一次已關閉的停止通道。 ｜ 第 47–48 行明訂輪詢順序。接收成功與傳送端消失都能停止下一批，但已選中的資料庫工作仍會跑完。
+週期漂移與測試時鐘 ｜ 每批做完再 await asyncio.sleep(2) 會把工作時間加進週期。要維持原刻度，可從 loop.time() 的單調基準計算未來截止點。 ｜ time.NewTicker(2*time.Second) 的首拍要等兩秒，接收端太慢時可能漏拍。若啟動就要清理，需單獨安排首次執行。 ｜ interval 的首拍立即就緒，Skip 保留原本時間基準。測試用 Tokio Instant 和 advance 控制排程時間，訂單到期仍由 Store 的時鐘決定。
+ar ｜ AR ｜ 先成功取得一張，再把它歸還。
+r ｜ E ｜ 一開始沒有任何工作持有許可，不能增加總額。
+aarrr ｜ AARRE ｜ 兩次成功歸還後，第三次找不到可還的許可。
+aaaaaaaa ｜ AAAAAAAA ｜ 第八次申請剛好占滿，仍能成功。
+aaaaaaaaa ｜ AAAAAAAAB ｜ 第九次立即失敗，沒有取得新許可。
+aaaaaaaaara ｜ AAAAAAAABRA ｜ 滿載時先失敗，歸還一張後再申請就成功。
+python3 m08/main.py ar
+若省略 blocking=False，第九次申請會卡住，同一迴圈便無法執行後續歸還。額外的 held 計數僅適用這個循序模型。
+Python · 八張許可用完後，何時能再申請？架構圖
+CLI 參數 → Python 腳本
+Python 腳本（使用） → acquire(False)
+acquire(False)（資料） → BoundedSemaphore
+acquire(False)（處理結果） → Python 腳本 · 逐步累積結果
+Python 腳本 · 逐步累積結果（列印） → 標準輸出
+Python · 八張許可用完後，何時能再申請？流程圖
+建立八個名額 → 還有步驟？
+還有步驟？（是） → 操作字元
+還有步驟？（否） → 印出整段紀錄
+操作字元（a） → 可取名額？
+操作字元（r） → 有持有名額？
+可取名額？（是） → acquire 並增加 held，記 A
+可取名額？（否） → 記 B
+有持有名額？（是） → release 並減少 held，記 R
+有持有名額？（否） → 記 E
+acquire 並增加 held，記 A → 還有步驟？
+記 B → 還有步驟？
+release 並減少 held，記 R → 還有步驟？
+記 E → 還有步驟？
+m08/main.py　｜　逐行導讀
+1 from threading import BoundedSemaphore   ｜ 匯入具上限檢查的信號量。若歸還次數讓可用數超過初始值，BoundedSemaphore 會拋 ValueError。
+2 import sys   ｜ 從 sys.argv 讀取操作序列，讓同一組 a、r 可以在三種語言重放。
+3    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+4 _, steps = sys.argv   ｜ 解包程式名稱及唯一一個使用者引數。底線是慣例上的忽略名稱，若引數數量不符，解包會失敗。
+5 slots = BoundedSemaphore(8)   ｜ 建立初始八個可用名額的同步物件。這裡只在單一執行緒模擬操作順序。
+6 held = 0   ｜ held 記錄成功取得且尚未歸還的數量，讓實驗能辨識沒有許可可還的情況。
+7 trace = []   ｜ 空串列依序保存每一步的字母，最後才合併成一行。
+8 for step in steps:   ｜ 逐一讀取輸入字元，前一步留下的許可狀態會影響下一步。
+9     if step == "a":   ｜ 小寫 a 表示申請，接下來由信號量判斷目前是否有空位。
+10         if slots.acquire(blocking=False):   ｜ blocking=False 使 acquire 立即回傳布林值。成功時信號量已扣掉一張，失敗則不等待。
+11             held += 1   ｜ 只有實際領到名額才調高持有數。這個額外整數由循序程式維護，不能直接當作跨執行緒的原子計數。
+12             trace.append("A")   ｜ 附加 A 表示取得成功，本次許可保持占用，讓後續申請能逐步達到上限。
+13         else:   ｜ 進入無空位的分支。此時 held 保持原值。
+14             trace.append("B")   ｜ 附加 B 表示忙碌，下一個字元仍可立即執行，模擬服務快速拒絕一次請求。
+15     elif step == "r":   ｜ 小寫 r 代表一項先前的工作完成，嘗試歸還一個名額。
+16         if held:   ｜ 在本模型中 held 不會為負，整數真值成立即表示至少有一張可歸還。
+17             slots.release()   ｜ 呼叫 release 讓信號量增加一張可用許可，下一步才可能重新取得。
+18             held -= 1   ｜ release 成功後才同步減少本地的持有數，和前面的取得步驟互為反向操作。
+19             trace.append("R")   ｜ 附加 R 表示確實歸還一張。
+20         else:   ｜ 進入沒有任何許可可歸還的情形，這時不應呼叫 release。
+21             trace.append("E")   ｜ 以 E 記錄空狀態，保留原本的八張可用許可。
+22     else:   ｜ 其餘字元進入未知操作分支。
+23         raise ValueError("use a or r")   ｜ 明確拋出 ValueError，拒絕把未知操作算作正常的忙碌或空狀態。
+24 print("".join(trace))   ｜ 用空分隔符把紀錄串成一行並附換行。序列結尾仍被占用的名額只存在這次模擬中。
+go run -buildvcs=false -mod=readonly ./m08 ar
+帶緩衝的通道在滿時送入、空時接收都會等待，兩個 select 都需保留 default。此模型也不應關閉通道，否則空通道接收語意會改變。
+Go · 八張許可用完後，何時能再申請？架構圖
+CLI 參數 → Go main
+Go main（使用） → select 與 default
+select 與 default（資料） → 容量八的通道
+select 與 default（處理結果） → Go main · 逐步累積結果
+Go main · 逐步累積結果（列印） → 標準輸出
+Go · 八張許可用完後，何時能再申請？流程圖
+建立八個名額 → 還有步驟？
+還有步驟？（是） → 操作字元
+還有步驟？（否） → 印出整段紀錄
+操作字元（a） → 可取名額？
+操作字元（r） → 有持有名額？
+可取名額？（是） → 送入通道，記 A
+可取名額？（否） → 記 B
+有持有名額？（是） → 由通道取出，記 R
+有持有名額？（否） → 記 E
+送入通道，記 A → 還有步驟？
+記 B → 還有步驟？
+由通道取出，記 R → 還有步驟？
+記 E → 還有步驟？
+m08/main.go　｜　逐行導讀
+1 package main   ｜ 以 main 套件提供可獨立執行的命令。
+2    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+3 import (   ｜ 開始列出標準庫依賴，帶緩衝通道和 select 已由語言提供。
+4 	"fmt"   ｜ fmt 負責把最後的字元序列寫到標準輸出。
+5 	"os"   ｜ os.Args 作為本次實驗的命令列輸入來源。
+6 )   ｜ 結束匯入。整段模擬無須啟動額外的 goroutine。
+7    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+8 func main() {   ｜ 由 main 建立這一次實驗專用的名額與結果紀錄。
+9 	if len(os.Args) != 2 {   ｜ 計入程式名稱後需要剛好兩項，先檢查可避免索引不存在的參數。
+10 		panic("expected one sequence")   ｜ 引數個數錯誤就明確中止，不輸出可能被當成正確結果的部分軌跡。
+11 	}   ｜ 通過檢查後可安全存取 os.Args[1]。
+12 	slots := make(chan struct{}, 8)   ｜ 通道容量為八，通道中的每個空結構代表一張已占用的名額。初始通道為空，所以八張都可申請。
+13 	trace := make([]byte, 0, len(os.Args[1]))   ｜ 配置長度零的位元組切片，容量按輸入長度預留。限定 ASCII 時，每步輸出恰好一個位元組。
+14 	for _, step := range os.Args[1] {   ｜ range 逐一解出 rune，底線忽略位元組索引，只保留操作字元。
+15 		switch step {   ｜ 按字元區分申請和歸還，無須手動寫 break 阻止進入下一個 case。
+16 		case 'a':   ｜ 小寫 a 啟動申請分支。
+17 			select {   ｜ select 讓嘗試送入和決定是否已滿成為同一次通道操作。
+18 			case slots <- struct{}{}:   ｜ 如果通道仍有緩衝空間就送入一個空結構。型別 struct{} 後面的一對大括號建立它的值。
+19 				trace = append(trace, 'A')   ｜ 只有送入完成才附加 A，並把 append 回傳的切片描述值存回 trace。
+20 			default:   ｜ 由於沒有其他通道候選，送入無法立即完成時就執行 default。
+21 				trace = append(trace, 'B')   ｜ 記錄 B 表示八個名額都已使用，通道內容沒有改變。
+22 			}   ｜ 結束申請分支的 select，這一步最多只會送入一個值。
+23 		case 'r':   ｜ 小寫 r 啟動歸還分支，對通道做反方向的操作。
+24 			select {   ｜ 再用一次含 default 的 select，避免在沒有名額可還時永久等待。
+25 			case <-slots:   ｜ 通道非空即可接收並丟棄一個值，騰出一格緩衝空間。此例從未關閉通道。
+26 				trace = append(trace, 'R')   ｜ 記錄 R 表示歸還成功，再申請一次就能使用這個空位。
+27 			default:   ｜ 通道目前是空的，接收無法立即完成，改執行此分支。
+28 				trace = append(trace, 'E')   ｜ 記錄 E 表示沒有已占用的名額可釋放，通道依舊為空。
+29 			}   ｜ 結束歸還操作的 select，持有數仍在零到八之間。
+30 		default:   ｜ 這個 default 屬於外層 switch，處理無法辨識的字元。
+31 			panic("use a or r")   ｜ 遇到約定外操作就中止，避免把輸入錯誤記成 B 或 E。
+32 		}   ｜ 關閉 switch，每一個合法步驟都已寫入一個結果位元組。
+33 	}   ｜ 結束操作迴圈，此時 trace 已保留完整順序。
+34 	if _, err := fmt.Println(string(trace)); err != nil {   ｜ 將切片轉成字串再輸出，避免直接印成數字清單。忽略寫入位元組數，仍然檢查寫入錯誤。
+35 		panic(err)   ｜ 如果標準輸出寫入失敗，將真正的錯誤報出並以非零狀態結束。
+36 	}   ｜ 結束輸出錯誤的處理區塊。
+37 }   ｜ main 正常返回。沒有其他 goroutine 等待通道，因此無須為喚醒接收者而關閉它。
+cargo run --locked --quiet --bin m08 -- ar
+如果只檢查 try_acquire_owned().is_ok()，成功值會很快被丟棄，下一步已收回名額。把許可移入 held 才能模擬尚未完成的工作。
+Rust · 八張許可用完後，何時能再申請？架構圖
+CLI 參數 → Rust main
+Rust main（使用） → try_acquire_owned
+try_acquire_owned（資料） → 許可向量與 Arc
+try_acquire_owned（處理結果） → Rust main · 逐步累積結果
+Rust main · 逐步累積結果（列印） → 標準輸出
+Rust · 八張許可用完後，何時能再申請？流程圖
+建立八個名額 → 還有步驟？
+還有步驟？（是） → 操作字元
+還有步驟？（否） → 印出整段紀錄
+操作字元（a） → 可取名額？
+操作字元（r） → 有持有名額？
+可取名額？（是） → 取得許可並推入向量，記 A
+可取名額？（否） → 記 B
+有持有名額？（是） → pop 後釋放許可，記 R
+有持有名額？（否） → 記 E
+取得許可並推入向量，記 A → 還有步驟？
+記 B → 還有步驟？
+pop 後釋放許可，記 R → 還有步驟？
+記 E → 還有步驟？
+m08/main.rs　｜　逐行導讀
+1 use std::sync::Arc;   ｜ Arc 讓多份控制代碼共用同一個信號量，後面複製的是參照計數指標。
+2 use tokio::sync::{Semaphore, TryAcquireError};   ｜ 匯入與正式 Service 相同的 Semaphore，另用 TryAcquireError 明確區分名額已滿和資源已關閉。
+3    ｜ 空行分隔相鄰的程式區段，沒有執行效果。
+4 fn main() -> Result<(), Box<dyn std::error::Error>> {   ｜ 同步入口回傳可容納多種錯誤的 Result。只用立即嘗試取得許可的 API，這個實驗無須啟動非同步執行環境。
+5     let mut args = std::env::args().skip(1);   ｜ 略過執行檔名稱，保留可被 next 推進的參數迭代器。
+6     let steps = args.next().ok_or("missing sequence")?;   ｜ 取得唯一操作字串。若根本沒有輸入，ok_or 和問號直接讓命令失敗。
+7     if args.next().is_some() {   ｜ 再讀一次以偵測多餘參數，避免只重放第一段而靜默忽略其餘輸入。
+8         return Err("expected one sequence".into());   ｜ 將引數個數錯誤轉為入口所需的裝箱錯誤，直接返回。
+9     }   ｜ 結束參數檢查，此時 steps 擁有整串操作。
+10     let slots = Arc::new(Semaphore::new(8));   ｜ 按正式 runtime.rs 的初始值建立八張共用許可。每個步驟都向同一個信號量申請。
+11     let mut held = Vec::new();   ｜ 由第 17 行推導為 Vec<OwnedSemaphorePermit>，以實際持有的物件取代手動調整計數。
+12     let mut trace = String::new();   ｜ 建立空 String 供後續逐字元記錄結果。
+13     for step in steps.chars() {   ｜ chars 借用 steps 逐一取得操作字元，整個序列共用前一輪留下的 held。
+14         trace.push(match step {   ｜ match 是有值的表達式，選出一個 char 之後才真正呼叫 trace.push。
+15             'a' => match slots.clone().try_acquire_owned() {   ｜ 申請時複製 Arc，讓 try_acquire_owned 消耗副本。它會立即回覆，原來的 slots 還能供下一輪使用。
+16                 Ok(permit) => {   ｜ 成功分支解構出一張擁有型的許可，已經扣掉信號量的一格。
+17                     held.push(permit);   ｜ 將 permit 移入向量，使其跨過這一輪繼續存活。正式程式則把它移進阻塞閉包。
+18                     'A'   ｜ 回傳字元 A 作為這一輪的紀錄，字元後沒有分號。
+19                 }   ｜ 結束成功分支。許可已由向量接手，因此分支結束時不會自動歸還。
+20                 Err(TryAcquireError::NoPermits) => 'B',   ｜ 沒有可用許可時只回字元 B，不改變向量，也不加入等待佇列。
+21                 Err(err) => return Err(err.into()),   ｜ 若收到其他錯誤就讓程式失敗。正式 run 統一映為 Busy，這個實驗將非預期的關閉另行報出。
+22             },   ｜ 結束內層 match，正常路徑得到 A 或 B，交給外層的 push。
+23             'r' => {   ｜ 小寫 r 進入歸還分支，本實驗以最後取得的一張先歸還。
+24                 if held.pop().is_some() {   ｜ pop 移走最後一張並回傳 Option。檢查是否為 Some 後沒有留下許可，暫時值被丟棄時就由 Drop 歸還名額。
+25                     'R'   ｜ 有一張可還，這一步記為 R。
+26                 } else {   ｜ 向量空時 pop 會得到 None，無須索引，也不會因下界錯誤而恐慌。
+27                     'E'   ｜ 以 E 記錄這次無法歸還，信號量仍保持原狀。
+28                 }   ｜ 結束 if 表達式，兩支都提供相同型別 char。
+29             }   ｜ 關閉 r 的比對分支，將前一個 if 表達式的結果交給外層。
+30             _ => return Err("use a or r".into()),   ｜ 約定外的字元直接返回錯誤，不再輸出不完整的操作結果。
+31         });   ｜ 完成外層 match 與 push，每個合法的輸入字元恰好附加一個結果。
+32     }   ｜ 結束迴圈。沒有被 r 取出的許可仍由 held 持有。
+33     println!("{trace}");   ｜ 把整段追蹤結果印成一行，方便逐步比對另外兩種語言。
+34     Ok(())   ｜ 成功路徑回傳 Ok(())，B 和 E 是正常的實驗觀察值。
+35 }   ｜ 離開入口作用域時會丟棄 held 裡剩餘的許可，連同共用的信號量一起釋放。
+除錯　八項工作仍在執行，取消一個等待者後第九次查詢卻獲准進入。 ｜ 若把第 37 行的許可綁定移到外層，丟棄 run 的 Future 就會釋放許可。已啟動的 spawn_blocking 閉包仍有可能在執行 SQLite 操作。八席是 Service 的許可額度，Tokio 阻塞執行緒池的容量由執行期另行設定。 ｜ 讓 move 閉包擁有 permit，保留具名 _guard 到 f 返回。用 tests/http.rs 的 saturated_then_recovered 驗證取消前後均為 503，解除一份阻塞後才恢復 200。
+除錯　同一個服務看似限八份工作，實際卻能同時接受更多。 ｜ 每次建立路由或工作者都重跑第 21 行，會分配新的 Semaphore。即使共用同一路徑，名額計數仍彼此獨立。 ｜ 只對同一組請求與清理工作呼叫一次 Service::new，再 clone 服務。用一個副本占滿八張許可，確認另一個副本呼叫 run 得到 Busy。
+除錯　遇到查無資料及阻塞工作恐慌都只回同一種錯誤。 ｜ 把第 40 行產生的雙層 Result 一併改寫，會抹去內層 Store 的 Missing、Conflict 等原因。工作恐慌在採用展開策略時才會以外層 JoinError 呈現。 ｜ 保留第 41 行只映射外層的寫法。分別用回傳 Err(Error::Missing) 與觸發 panic! 的測試閉包驗證，預設測試設定下應得到 Missing 與 Internal。
+除錯　明明已發出停止訊號，第一批逾期訂單仍偶爾被清理。 ｜ 第 60 行建立的計時器第一拍立即就緒。拿掉第 47 行的 biased 或把計時分支移到前面，兩支都就緒時便可能先做清理。 ｜ 保留先檢查停止的順序。tests/http.rs 的 stop_wins_over_initial_worker_tick 先送停止，再啟動工作者，訂單應保持 Held，手動 sweep 才回傳 1。
+除錯　清理耗時五秒後，誤以為下一次 tick 直接回傳第六秒。 ｜ 第 61 行的 Skip 改變交付逾期通知後的下一步排程。已在等待交付的第 2 秒通知仍然有效。 ｜ 執行 cargo test --locked --lib skip_after_slow_sweep，檢查第 73–75 行依序讀到預定第 2 秒、目前第 5 秒、下一拍第 6 秒。
+除錯　停止通知已送出，worker 卻仍在等資料庫。 ｜ 第 49 行的 await 位於被選中的分支內，select! 已完成本輪競選。第 48 行無法中途打斷這次 sweep。 ｜ 把停止與完成區分開，送出 oneshot 後再等工作者的 JoinHandle。可在測試中讓另一條連線暫時持有寫鎖，確認該批完成或失敗後才會退出。
+第一次清理從第 0 秒持續到第 5 秒，停止訊號在第 3 秒送達。系統會先補跑第 2 秒的清理嗎？若完全沒有停止訊號，接下來兩個預定時刻又是何時？
+第 49 行正在等第一批完成，直到第 5 秒才回到 select!。此時停止通知與計時器都已就緒，第 47–48 行先選停止，沒有第二批。若沒有停止通知，下一次 tick 在第 5 秒立即交付預定第 2 秒的通知。假設這一批很快完成，下一拍預定第 6 秒，可用第 71–75 行的虛擬時鐘斷言核對。

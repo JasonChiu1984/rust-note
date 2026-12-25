@@ -1,0 +1,95 @@
+    Checking harbor v0.1.0 (harbor)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.85s
+   Compiling harbor v0.1.0 (harbor)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.18s
+     Running unittests src/lib.rs (target/debug/deps/harbor-fcf84d34ef8f389e)
+
+running 1 test
+test runtime::skip_after_slow_sweep ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/deps/harbor-add1b2e072c15a69)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/business.rs (target/debug/deps/business-e220ea727268c284)
+
+running 14 tests
+test audit_detects_drift ... ok
+test cancel_twice ... ok
+test input_boundaries ... ok
+test deadline_after_restart ... ok
+test canonical_retry_and_confirmation ... ok
+test ledger_guards_and_orphans ... ok
+test receipt_retry ... ok
+test reject_foreign_file_and_bad_order ... ok
+test retry_after_time_and_stock_changed ... ok
+test race_for_last_units ... ok
+test rollback_all_lines ... ok
+test same_id_race ... ok
+test two_pages_and_two_batches ... ok
+test held_and_sold_both_count_toward_capacity ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.16s
+
+     Running tests/cli.rs (target/debug/deps/cli-e06e5f63143e372f)
+
+running 3 tests
+test non_utf8_db_never_falls_back ... ok
+test maintenance_never_initializes_empty_files ... ok
+test snapshot_and_audit ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.50s
+
+     Running tests/http.rs (target/debug/deps/http-f2d067283fa706af)
+
+running 6 tests
+test protocol_errors ... ok
+test bad_inputs ... ok
+test distinguish_two_422_responses ... ok
+test saturated_then_recovered ... ok
+test round_trip ... ok
+test stop_wins_over_initial_worker_tick ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/integrity.rs (target/debug/deps/integrity-6bdd7a2a892be7fd)
+
+running 9 tests
+test audit_compares_documents_too ... ok
+test boundary_insert_failure_rolls_back ... ok
+test migration_failure_keeps_v1 ... ok
+test explicit_upgrade_preserves_old_head ... ok
+test mixed_payload_race ... ok
+test rows_and_commits ... ok
+test sweep_is_one_transaction ... ok
+test restore_v1_after_trial_upgrade ... ok
+test reader_blocks_commit_then_retry_succeeds ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.25s
+
+   Doc-tests harbor
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+e01 → Some(1000)
+e02 → TEA-01 × 3
+e03 → [4, 4]
+e04 → 北區 → TEA
+e05 → Ok(Open(5))
+e06 → Ok(8)
+e07 → [("A", 7)]
+e08 → [2, 3]
+e09 → [4, 5]
+e10 → left=1 sold=4
+e11 → total=10
+e12 → 3 → true
+4 → false
+e13 → {"sku":"A","qty":0}
+e14 → 15
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.07s

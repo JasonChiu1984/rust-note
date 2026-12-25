@@ -1,0 +1,67 @@
+m01  0                                 0 0                        Python Go Rust OK
+m01  1                                 1 1                        Python Go Rust OK
+m01  2                                 2 2                        Python Go Rust OK
+m01  9                                 9 2                        Python Go Rust OK
+m02  confirm@159                       Confirmed                  Python Go Rust OK
+m02  confirm@160                       Conflict                   Python Go Rust OK
+m02  expire@159                        Conflict                   Python Go Rust OK
+m02  expire@160                        Expired                    Python Go Rust OK
+m02  confirm@100                       Confirmed                  Python Go Rust OK
+m02  expire@999                        Expired                    Python Go Rust OK
+m03  -1                                reject                     Python Go Rust OK
+m03  0                                 accept                     Python Go Rust OK
+m03  999999997                         accept                     Python Go Rust OK
+m03  999999998                         reject                     Python Go Rust OK
+m04  1                                 1 1                        Python Go Rust OK
+m04  5                                 1 1                        Python Go Rust OK
+m04  6                                 0 0                        Python Go Rust OK
+m04  9                                 0 0                        Python Go Rust OK
+m05  r5                                ok 2 2                     Python Go Rust OK
+m05  r4                                reused 2 2                 Python Go Rust OK
+m05  r0                                invalid 2 2                Python Go Rust OK
+m05  n5                                ok 7 3                     Python Go Rust OK
+m05  n1                                ok 3 3                     Python Go Rust OK
+m05  n0                                invalid 2 2                Python Go Rust OK
+m06  1                                 held 2 3                   Python Go Rust OK
+m06  3                                 held 2 1                   Python Go Rust OK
+m06  4                                 held 2 0                   Python Go Rust OK
+m06  5                                 shortage 5 4               Python Go Rust OK
+m06  9                                 shortage 5 4               Python Go Rust OK
+m07  0                                 0 0 0                      Python Go Rust OK
+m07  2                                 2 0 0                      Python Go Rust OK
+m07  3                                 2 3 0                      Python Go Rust OK
+m07  4                                 4 4 4                      Python Go Rust OK
+m07  5                                 4 1 4                      Python Go Rust OK
+m07  6                                 6 0 0                      Python Go Rust OK
+m07  9                                 6 0 0                      Python Go Rust OK
+m08  ar                                AR                         Python Go Rust OK
+m08  r                                 E                          Python Go Rust OK
+m08  aarrr                             AARRE                      Python Go Rust OK
+m08  aaaaaaaa                          AAAAAAAA                   Python Go Rust OK
+m08  aaaaaaaaa                         AAAAAAAAB                  Python Go Rust OK
+m08  aaaaaaaaara                       AAAAAAAABRA                Python Go Rust OK
+m09  5                                 503 busy                   Python Go Rust OK
+m09  6                                 503 busy                   Python Go Rust OK
+m09  262                               503 busy                   Python Go Rust OK
+m09  517                               503 busy                   Python Go Rust OK
+m09  11                                500 internal failure       Python Go Rust OK
+m09  2067                              500 internal failure       Python Go Rust OK
+m10  snapshot,003                      snapshot 3                 Python Go Rust OK
+m10  committed,+12                     committed 12               Python Go Rust OK
+m10  audit                             audit                      Python Go Rust OK
+m10  sweep,2                           usage                      Python Go Rust OK
+m10  committed                         usage                      Python Go Rust OK
+m10  snapshot,-1                       snapshot -1                Python Go Rust OK
+m10  snapshot,1_0                      sequence                   Python Go Rust OK
+m10  committed,9223372036854775808     sequence                   Python Go Rust OK
+m10  snapshot,no,extra                 sequence                   Python Go Rust OK
+m10  serve                             usage                      Python Go Rust OK
+m11  0                                 0                          Python Go Rust OK
+m11  1                                 1                          Python Go Rust OK
+m11  7                                 7                          Python Go Rust OK
+m11  999                               999                        Python Go Rust OK
+m12  1                                 A                          Python Go Rust OK
+m12  9                                 A                          Python Go Rust OK
+m12  10                                balanced                   Python Go Rust OK
+m12  11                                A                          Python Go Rust OK
+12 modules / 66 cases / 198 checks OK
