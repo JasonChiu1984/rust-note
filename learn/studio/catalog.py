@@ -119,7 +119,11 @@ if __name__ == "__main__":
                 "input": sample,
                 "code": (out / "labs" / f).read_text(),
             }
-    bundle = {"items": items, "zone": (H / "atlas/zone.txt").read_text()}
+    bundle = {
+        "items": items,
+        "zone": (H / "atlas/zone.txt").read_text(),
+        "files": {"go.mod": (H / "atlas/go.mod").read_text(), "other.txt": "A區\n"},
+    }
     (out / "catalog.js").write_text(
         "const studioCatalog="
         + json.dumps(bundle, ensure_ascii=False, separators=(",", ":"))

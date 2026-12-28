@@ -146,6 +146,7 @@ const Studio = (() => {
     if (kind === 'py' && /^(?:[\w.]+\.)?ZeroDivisionError\b/.test(log))
       return '分母是零。請先判斷分母，再進行除法。'
     const rules = [
+      [/invalid table header/i, 'TOML 表頭格式不符。請檢查表頭的左右中括號，若缺少結尾請補上 ]，例如 [toolchain]。'],
       [/unclosed table/i, 'TOML 表頭缺少右中括號。請在名稱後補上 ]，例如 [dependencies]。'],
       [/duplicate key/i, '同一個 TOML 表格內不能重複定義名稱。請搜尋這個鍵，合併或刪除重複設定。'],
       [
@@ -335,7 +336,7 @@ const Studio = (() => {
             : v.cases
               ? '以選取值作為第一個命令列參數。'
               : /^s4[45]/.test(key)
-                ? '已附上 zone.txt。'
+                ? '已附上 zone.txt、go.mod 和 other.txt。後者含 A區與一個換行。'
                 : v.code.includes('asyncio.run(')
                   ? '頂層 asyncio.run 會交給瀏覽器既有的事件迴圈等待。'
                   : '')

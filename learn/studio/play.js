@@ -1,6 +1,7 @@
 // Only the current buffer and the original support files are sent to a compiler.
 const Playground = (() => {
   const { items, zone } = studioCatalog
+  const fixtures = Object.entries({ 'zone.txt': zone, ...studioCatalog.files })
   const text = JSON.stringify
   const rustString = (s) =>
     '"' +
@@ -30,7 +31,20 @@ const Playground = (() => {
     if (/^s4[45]rs$/.test(key)) {
       body = body.replace(
         /fn\s+main\s*\(\s*\)[^{]*\{/,
-        (head) => head + ' std::fs::write("zone.txt",' + rustString(zone) + ').expect("zone.txt");',
+        (head) =>
+          head +
+          fixtures
+            .map(
+              ([name, body]) =>
+                ' std::fs::write(' +
+                rustString(name) +
+                ',' +
+                rustString(body) +
+                ').expect(' +
+                rustString(name) +
+                ');',
+            )
+            .join(''),
       )
     }
     if (key === 'm03rs') body = body.replace('e.extended_code ==', 'i32::from(e.extended_code) ==')
@@ -83,8 +97,16 @@ const Playground = (() => {
   function go({ key, code, arg, stdin }) {
     if (items[key].cases) code += '\nfunc init(){os.Args=[]string{"lesson",' + text(arg) + '}}\n'
     if (/^s4[45]go$/.test(key))
-      code +=
-        '\nfunc init(){if e:=os.WriteFile("zone.txt",[]byte(' + text(zone) + '),0600);e!=nil{panic(e)}}\n'
+      code += fixtures
+        .map(
+          ([name, body]) =>
+            '\nfunc init(){if e:=os.WriteFile(' +
+            text(name) +
+            ',[]byte(' +
+            text(body) +
+            '),0600);e!=nil{panic(e)}}\n',
+        )
+        .join('')
     if (items[key].input)
       code +=
         '\nfunc init(){f,e:=os.CreateTemp("","input");if e!=nil{panic(e)};if _,e=f.WriteString(' +

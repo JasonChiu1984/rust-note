@@ -119,6 +119,7 @@ function runPython(job, signal, ready) {
             source: job.code,
             files: {
               'zone.txt': studioCatalog.zone,
+              ...(/^s4[45]py$/.test(job.key) ? studioCatalog.files : {}),
               '../src/schema.sql': studioCatalog.items.c18.code,
               '../src/v2.sql': studioCatalog.items.c42.code,
               '../src/audit.sql': studioCatalog.items.c43.code,
