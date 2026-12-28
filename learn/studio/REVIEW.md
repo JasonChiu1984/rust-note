@@ -1,3 +1,5 @@
+> 本頁記錄前一版。26 個完整專案入口現已改用 Binder，詳見[線上執行驗收紀錄](ONLINE.md)。
+
 # 編輯器與實作課複驗紀錄
 
 [進入教室](https://jasonchiu1984.github.io/rust-note/) · [執行環境與限制](README.md) · [編輯器驗收程式](check.py) · [改版前的教室校閱](../RECHECK.md)

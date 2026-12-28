@@ -70,7 +70,7 @@ async def execute(body):
             out, err, rc = await asyncio.wait_for(
                 asyncio.gather(read(proc.stdout), read(proc.stderr), proc.wait()), 150
             )
-            return dict(ok=rc == 0, out=out, err=err)
+            return {"ok": rc == 0, "out": out, "err": err}
         finally:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -113,13 +113,13 @@ class Runner(APIHandler):
         try:
             result = state["task"].result()
         except asyncio.CancelledError:
-            result = dict(ok=False, out="", err="已停止。")
+            result = {"ok": False, "out": "", "err": "已停止。"}
         except TimeoutError:
-            result = dict(ok=False, out="", err="執行逾時（150 秒）。")
+            result = {"ok": False, "out": "", "err": "執行逾時（150 秒）。"}
         except ValueError as e:
-            result = dict(ok=False, out="", err=str(e))
-        except Exception:
-            result = dict(ok=False, out="", err="無法啟動編譯器，請重新連線。")
+            result = {"ok": False, "out": "", "err": str(e)}
+        except Exception:  # noqa: BLE001 - never expose server exceptions to a browser
+            result = {"ok": False, "out": "", "err": "無法啟動編譯器，請重新連線。"}
         self.finish(result)
 
     async def delete(self, job):

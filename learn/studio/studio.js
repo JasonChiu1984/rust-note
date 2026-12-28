@@ -57,7 +57,7 @@ const Studio = (() => {
       if (/cannot use|mismatched types/.test(log))
         return 'Go 型別不符。檢查切片元素或參數的宣告型別。字串和整數不能互換，若要產生十進位文字，使用 strconv.Itoa(n)。'
       if (/declared and not used|declared but not used/.test(log))
-        return 'Go 不允許宣告後未使用的區域變數。比對 range 宣告與迴圈裡的拼字，不需要索引時可寫成 _。'
+        return 'Go 不允許宣告後未使用的區域變數。請使用或移除該變數，並核對拼字。若是在 range 迴圈中不需要索引，可用 _ 略過。'
     }
     if (kind === 'rs' && log.includes('E0382')) {
       const moved = log.match(/moved value: .([\w.]+)./)
@@ -73,6 +73,26 @@ const Studio = (() => {
     if (kind === 'py' && /^(?:[\w.]+\.)?ZeroDivisionError\b/.test(log))
       return '分母是零。請先判斷分母，再進行除法。'
     const rules = [
+      [/unclosed table/i, 'TOML 表頭缺少右中括號。請在名稱後補上 ]，例如 [dependencies]。'],
+      [/duplicate key/i, '同一個 TOML 表格內不能重複定義名稱。請搜尋這個鍵，合併或刪除重複設定。'],
+      [
+        /signal: killed|signal: 9|Signals.SIGKILL/i,
+        '執行環境提前終止了子程序。請先還原範例再試，若原始範例仍無法執行，可能是雲端資源或服務限制。',
+      ],
+      [
+        /TOML parse error|invalid table header|invalid .*manifest|failed to parse manifest/i,
+        '檢查 TOML 標題的中括號、字串引號和重複的鍵。套件宣告須與 Cargo.lock 一致。',
+      ],
+      [
+        /lock file .* needs to be updated|--locked.*prevent|no matching package named|offline mode/i,
+        '教室依 Cargo.lock 離線編譯。請保留原套件與版本，改動相依套件時需另建個人環境。',
+      ],
+      [
+        /toolchain .*not installed|could not download file|could not download nonexistent rust version/i,
+        '此教室已安裝 Rust 1.90.0、rustfmt 和 Clippy。請核對 channel 與 components。',
+      ],
+      [/address already in use|AddressInUse/i, '連接埠已被占用。確認上一個服務已結束，再重新執行。'],
+      [/輸出超過 96 KB/, '請減少迴圈中的列印次數，改為只顯示前幾筆及總數。'],
       [
         /missing source time|stale or future source time/,
         '檢查來源時間戳與 UTC 時鐘。模擬站只接受最近 30 秒的資料，品質 Good 仍可能是過期值。',
@@ -135,14 +155,17 @@ const Studio = (() => {
         /imported and not used|declared and not used/,
         'Go 會拒絕未使用的匯入或區域變數。刪除多餘宣告，或讓結果參與運算。',
       ],
-      [/Modbus exception 02/, '設備回覆非法資料位址。這個模擬站只提供零起算的偏移 0、數量 1。'],
+      [
+        /Modbus exception 02/,
+        '已收到設備回覆。例外碼 02 表示非法資料位址，這是改成 start = 1 的預期結果。請改回偏移 0、數量 1。',
+      ],
       [
         /MBAP|byte count|frame length/,
         '檢查封包長度與交易編號。Modbus 的 Length 包含 Unit ID，資料長度欄位則只計暫存器內容。',
       ],
       [
         /BadNodeIdUnknown|BadNodeIdInvalid/,
-        '伺服器查無這個節點。先由 URI 取得 namespace index，再核對識別字 Temp 的大小寫與型別。',
+        '伺服器查無這個節點。讀取時才會查詢伺服器。請回到 client.get_node，核對由 URI 取得的 namespace index，以及識別字 Temp 的大小寫與型別。',
       ],
       [
         /assertion|AssertionError|--- FAIL|FAILED \(|test result: FAILED/i,
@@ -168,9 +191,17 @@ const Studio = (() => {
     )
   }
   function locationLine(s, file, offset) {
+    if (file.endsWith('.toml'))
+      return Number(
+        s.match(/(?:Cargo|rust-toolchain)\.toml:(\d+):\d+/i)?.[1] ||
+          s.match(/(?:at |^|\s)line (\d+), column/i)?.[1] ||
+          0,
+      )
     const firstError = s.search(/^error(?:\[E\d+\])?: (?!test failed)/m)
     if (firstError !== -1) s = s.slice(firstError)
-    const lines = [...s.matchAll(/File "([^"]+)", line (\d+)|(?:-->\s*|at )?([\w./-]+\.(?:rs|go)):(\d+)/g)]
+    const lines = [
+      ...s.matchAll(/File "([^"]+)", line (\d+)|(?:-->\s*|at )?([\w./-]+\.(?:rs|go|sh)):\s*(\d+)/g),
+    ]
     const name = file.split('/').pop()
     const hits = lines.filter(
       (m) =>
@@ -193,12 +224,12 @@ const Studio = (() => {
     const m = $('#modal'),
       inside = () => m.querySelector('.inside')
     const local = privateHost && !v.field
-    const needs = v.private && !local
+    const cloud = v.cloud && !local
     const python = v.lang === 'py'
     const engine = local
       ? '個人容器'
-      : needs
-        ? '完整專案'
+      : cloud
+        ? '完整專案 · Binder'
         : python
           ? 'Python · Pyodide'
           : v.lang === 'go'
@@ -210,8 +241,8 @@ const Studio = (() => {
     const siblings = ['py', 'go', 'rs', 'net'].map((s) => k + s).filter((s) => items[s])
     const status = () => $('#runStatus')
     const label = v.tests ? '執行測試' : '執行'
-    const notice = needs
-      ? v.private
+    const notice = cloud
+      ? '免安裝。按「執行」會將程式與輸入送至公開服務 mybinder.org 的臨時環境。請勿填入機密或執行不可信的程式。首次啟動可能需數分鐘。'
       : local
         ? '只在你的私人容器執行。請勿執行他人提供、未經確認的程式。'
         : python
@@ -221,7 +252,7 @@ const Studio = (() => {
             '。請勿填入密碼或私人資料。'
     const special =
       !local &&
-      !needs &&
+      !cloud &&
       (key === 'm03rs'
         ? '線上版將 extended_code 轉為 i32，以配合新版 rusqlite。'
         : ['c17', 'c18', 'c19', 'c20', 'c21', 'c22', 'm02', 'm03', 'm04', 'm05', 'm06', 'm07'].includes(key)
@@ -280,20 +311,15 @@ const Studio = (() => {
       (local
         ? '<label for="pair">個人環境配對碼</label><input id="pair" type="password" autocomplete="off" placeholder="見啟動時的終端機">'
         : '') +
-      (needs
-        ? ''
-        : '<div class="runrow"><button class="btn" id="execute" aria-keyshortcuts="Control+Enter Meta+Enter">' +
-          I('play', 16) +
-          label +
-          '</button><button id="stopRun" class="btn alt" disabled>停止</button><small>Ctrl / ⌘ ↵</small></div>') +
-      (needs
-        ? ''
-        : '<div class="verdict" role="status" id="runStatus">尚未執行</div><div id="terminal"></div>') +
+      (cloud ? '<p class="engineNote">' + esc(v.cloud) + '</p>' : '') +
+      '<div class="runrow"><button class="btn" id="execute" aria-keyshortcuts="Control+Enter Meta+Enter">' +
+      I('play', 16) +
+      label +
+      '</button><button id="stopRun" class="btn alt" disabled>停止</button><small>Ctrl / ⌘ ↵</small></div>' +
+      '<div class="verdict" role="status" id="runStatus">尚未執行</div><div id="terminal"></div>' +
       (local
         ? ''
-        : '<details class="privateGuide" ' +
-          (needs ? 'open' : '') +
-          '><summary>完整專案環境</summary><p>使用你自己的 GitHub Codespace 或本機 Docker。Codespaces 需登入，可能使用帳戶額度。保持連接埠私人。</p><a href="https://codespaces.new/JasonChiu1984/rust-note?quickstart=1" target="_blank" rel="noopener noreferrer">開啟 GitHub Codespaces ↗</a><ol><li>在儲存庫終端機執行 <code>sh learn/studio/start.sh</code>，首次建置需數分鐘。</li><li>開啟終端機印出的私人網址，接上 <code>' +
+        : '<details class="privateGuide"><summary>選用個人環境</summary><p>使用你自己的 GitHub Codespace 或本機 Docker。Codespaces 需登入，可能使用帳戶額度。保持連接埠私人。</p><a href="https://codespaces.new/JasonChiu1984/rust-note?quickstart=1" target="_blank" rel="noopener noreferrer">開啟 GitHub Codespaces ↗</a><ol><li>在儲存庫終端機執行 <code>sh learn/studio/start.sh</code>，首次建置需數分鐘。</li><li>開啟終端機印出的私人網址，接上 <code>' +
           esc(destination) +
           '</code>，點「' +
           (key.endsWith('net') ? '連線實作' : '編輯執行') +
@@ -301,7 +327,8 @@ const Studio = (() => {
       '</section></div>'
     if (!m.open) modal('程式實作', html, 'wide studio')
     else inside().innerHTML = html
-    let active = true
+    let active = true,
+      attempt = 0
     let initial = d.code ?? v.code
     function payload() {
       const a = { code: editor ? editor.read() : initial }
@@ -318,6 +345,7 @@ const Studio = (() => {
     function changed() {
       if (!active) return
       $('#grab').textContent = '複製'
+      attempt++
       const data = payload()
       if (data.code === v.code) delete data.code
       if (data.stdin === v.input) delete data.stdin
@@ -401,7 +429,13 @@ const Studio = (() => {
     function cancel() {
       stop()
       buttons(false)
-      inform(local || !python ? '已停止等待。遠端工作可能繼續至期限。' : '已停止執行。')
+      inform(
+        cloud
+          ? '已停止等待。若工作已送出，會嘗試通知 Binder 停止。'
+          : local || !python
+            ? '已停止等待。遠端工作可能繼續至期限。'
+            : '已停止執行。',
+      )
     }
     function show(res) {
       const term = $('#terminal')
@@ -421,7 +455,14 @@ const Studio = (() => {
           : log
       let markup = ''
       if (!res.ok) {
-        const n = locationLine(log, v.path, res.offset)
+        let n = locationLine(log, v.path, res.offset)
+        if (key === 'l05net' && /BadNodeIdUnknown|BadNodeIdInvalid/.test(diagnostic)) {
+          const declaration = editor
+            .read()
+            .split('\n')
+            .findIndex((line) => /^\s*node\s*=\s*client\.get_node\(/.test(line))
+          if (declaration >= 0) n = declaration + 1
+        }
         const jump = n > 0 && n <= editor.read().split('\n').length && v.lang !== 'sql'
         markup =
           '<div class="diagnosis"><strong>如何排查</strong><p>' +
@@ -448,31 +489,37 @@ const Studio = (() => {
       if (innerWidth < 820) status().scrollIntoView({ block: 'nearest' })
     }
     async function run() {
-      if (needs || job) return
+      if (job) return
       if (local && !password) {
         inform('請輸入終端機的配對碼。', 'bad')
         $('#pair').focus()
         return
       }
       const request = { key, ...payload() }
-      if (local && new TextEncoder().encode(JSON.stringify(request)).length > 128000) {
+      if ((local || cloud) && new TextEncoder().encode(JSON.stringify(request)).length > 128000) {
         inform(
-          '請縮短程式碼或標準輸入。私人環境每次最多接受 128,000 位元組，包含 UTF-8 程式、輸入與 JSON 欄位。',
+          '請縮短程式碼、參數或標準輸入。此環境每次最多接受 128,000 位元組，包含 UTF-8 程式、輸入與 JSON 欄位。',
           'bad',
         )
         return
       }
       const ctrl = new AbortController(),
         signal = ctrl.signal
+      const serial = ++attempt
       job = ctrl
       buttons(true)
       $('#terminal').replaceChildren()
       const expire = () => {
         if (job !== ctrl) return
         cancel()
-        inform('等待逾時。請檢查網路、迴圈和通道，再重新執行。', 'bad')
+        inform(
+          cloud
+            ? 'Binder 等待逾時。請確認網路，稍後再次執行。'
+            : '等待逾時。請檢查網路、迴圈和通道，再重新執行。',
+          'bad',
+        )
       }
-      let timeout = setTimeout(expire, local ? 190000 : 65000)
+      let timeout = setTimeout(expire, cloud ? 900000 : local ? 190000 : 65000)
       inform(local ? '正在建立隔離容器…' : python ? '載入 Python 執行環境…' : '正在編譯與執行…')
       try {
         let result
@@ -493,6 +540,19 @@ const Studio = (() => {
             )
           result = await res.json()
           if (result.error) throw Error(result.error)
+        } else if (cloud) {
+          result = await HarborOnline.execute(
+            request,
+            signal,
+            (msg) => {
+              if (job === ctrl) inform(msg)
+            },
+            (confirmed) => {
+              if (active && serial === attempt && status()?.textContent.startsWith('已停止等待')) {
+                inform(confirmed ? 'Binder 已確認工作停止。' : '已停止等待，未收到 Binder 的停止確認。')
+              }
+            },
+          )
         } else if (python) {
           result = await runPython(request, signal, () => {
             if (job !== ctrl) return
@@ -522,10 +582,8 @@ const Studio = (() => {
         }
       }
     }
-    if (!needs) {
-      $('#execute').onclick = run
-      $('#stopRun').onclick = cancel
-    }
+    $('#execute').onclick = run
+    $('#stopRun').onclick = cancel
     const shortcut = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.isComposing) {
         e.preventDefault()

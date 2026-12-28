@@ -372,3 +372,22 @@
   padding: 12px;
   background: var(--soft);
 }
+.runbox .engineNote {
+  margin: 12px 0;
+  padding: 9px 12px;
+  border-radius: 6px;
+  background: var(--soft);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 819px) {
+  .studio .dialogBar button,
+  .workbar button,
+  .runrow button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  #terminal pre {
+    max-height: 38dvh;
+    overflow-y: auto;
+  }
+}

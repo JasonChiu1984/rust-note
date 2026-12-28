@@ -46,33 +46,51 @@ def sources():
             "c23",
             "c24",
             "c25",
-            "c26",
-            "c27",
-            "c28",
-            "c29",
-            "c30",
             "c31",
-            "c41",
-            "c45",
             "m01",
             "m08",
             "m09",
             "m10",
-            "m09rs",
         }:
-            entry["private"] = "需要 Harbor 工作區的相依套件、測試功能或子程序。"
+            entry["cloud"] = (
+                "以目前檔案替換專案原檔，執行 cargo test --locked。其餘檔案沿用教材版本。"
+            )
+        if key in {"c27", "c28", "c29"}:
+            entry["cloud"] = (
+                "單獨執行這組測試 · cargo test --locked --test " + Path(name).stem
+            )
+        if key in {"c26", "c45"}:
+            entry["cloud"] = (
+                "在教室內啟動 Harbor，連到 127.0.0.1:3100 執行 "
+                + name
+                + "，結束後關閉服務。"
+            )
+        if key == "c30":
+            entry["cloud"] = (
+                "執行 verify.sh，依序檢查格式、Clippy、測試與範例。遇到第一個錯誤即停止。"
+            )
+        if key == "c41":
+            entry["cloud"] = (
+                "用同一批輸入逐列核對 Python、Go 與 Rust，輸出各批通過的筆數。"
+            )
+        if key == "m09rs":
+            entry["cloud"] = (
+                "傳入 SQLite 錯誤碼，檢查 Axum 實際回傳的 HTTP 狀態與錯誤訊息。"
+            )
         if entry["lang"] == "go" and "go-sqlite3" in entry["code"]:
-            entry["private"] = (
-                "這份 Go 程式需要 CGO 與 SQLite 原生驅動，官方 Go Playground 未啟用 CGO。"
+            entry["cloud"] = (
+                "使用 CGO 與 SQLite 原生驅動。執行 go run ./"
+                + key[:3]
+                + "，帶入上方參數。"
             )
     for topic in ("l04", "l05"):
         name = "devices/" + topic + ".py"
         items[topic + "net"] = {
             "path": name,
             "lang": "py",
-            "private": "需要本機回環網路。Modbus 讀取端與模擬站在同一容器內執行。"
+            "cloud": "在教室內啟動 Modbus TCP 模擬站，讀取暫存器並顯示原始回覆與溫度。"
             if topic == "l04"
-            else "需要本機回環網路與 Python asyncua。模擬站只在容器內提供服務。",
+            else "以 asyncua 啟動 OPC UA 模擬站，透過回環網路讀取溫度、品質與來源時間。",
             "code": (Path(__file__).parent / name).read_text(),
         }
     return items
@@ -108,5 +126,5 @@ if __name__ == "__main__":
         + ";\n"
     )
     print(
-        len(items), "entries", sum("private" not in v for v in items.values()), "direct"
+        len(items), "direct,", sum("cloud" in v for v in items.values()), "via Binder"
     )

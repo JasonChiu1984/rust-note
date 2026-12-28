@@ -36,6 +36,7 @@ if args.live:
         "learn/studio/play.js",
         "learn/studio/field.js",
         "learn/studio/studio.js",
+        "learn/studio/binder.js",
         "learn/studio/studio.css",
         "learn/studio/labs/list.html",
         "learn/studio/labs/next.html",

@@ -10,7 +10,9 @@
 
 開啟 [Python](https://jasonchiu1984.github.io/rust-note/#s24/py)、[Go](https://jasonchiu1984.github.io/rust-note/#s24/go) 或 [Rust](https://jasonchiu1984.github.io/rust-note/#c2/demo)，按「編輯執行」修改程式，再按 Ctrl+Enter 或 ⌘+Enter。執行後可查看輸出、原始診斷和中文排錯建議。
 
-Python 在瀏覽器執行。公開版 Go、Rust 會將目前程式與輸入提交至官方 Playground，請勿輸入私人資料。需要 CGO、完整 Harbor 工作區、子程序或本機連線的實驗，請先啟動[私人教室](learn/studio/README.md)。編輯器支援相同的操作，程式在個人容器內執行。
+全部 **263 個範例**都能在網頁直接執行。Python 單檔用瀏覽器，Go 和 Rust 單檔使用官方 Playground。另有 26 個需要完整工作區、CGO 或本機連線的範例，按「執行」時會自動啟動 Binder 臨時教室。免安裝、免登入。首次建置可能需要幾分鐘，公共服務額滿時請稍後重試。程式與輸入會交給畫面上標示的執行服務，請勿輸入機密。
+
+試試 [Harbor HTTP 測試](https://jasonchiu1984.github.io/rust-note/#c28/read)、[Go 與 SQLite](https://jasonchiu1984.github.io/rust-note/#m03/go) 或 [OPC UA 連線實作](https://jasonchiu1984.github.io/rust-note/#field/l05)。詳見[操作說明與使用限制](learn/studio/README.md)。
 
 | 實驗 | 實作內容 |
 |---|---|
@@ -51,7 +53,7 @@ python3 learn/acceptance/run.py
 python3 learn/test_site.py
 ```
 
-[編輯器與新實作課的 20 項校閱](learn/studio/REVIEW.md) · [互動教室複驗](learn/RECHECK.md) · [初次校閱](learn/REVIEW.md)
+[26 個免安裝範例與 20 項線上校閱](learn/studio/ONLINE.md) · [前一版編輯器校閱](learn/studio/REVIEW.md) · [互動教室複驗](learn/RECHECK.md) · [初次校閱](learn/REVIEW.md)
 
 ## 開始閱讀
 
