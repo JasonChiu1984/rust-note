@@ -29,9 +29,26 @@ const LessonSpeed = (() => {
   async function load(hash) {
     const res = await fetch(root + 'bin/' + hash + '.gz', {
       signal: AbortSignal.timeout(10000),
+      cache: 'force-cache',
       credentials: 'omit',
     })
     if (!res.ok) throw Error('缺少預編譯檔')
+    // Pages serves actual gzip files. Stream each body once, and never
+    // instantiate the resulting code before checking its complete digest.
+    if (
+      res.body &&
+      WebAssembly.compileStreaming &&
+      !res.headers.has('content-encoding') &&
+      /^application\/(x-)?gzip/.test(res.headers.get('content-type'))
+    ) {
+      const [code, check] = res.body.pipeThrough(new DecompressionStream('gzip')).tee()
+      const [module, actual] = await Promise.all([
+        WebAssembly.compileStreaming(new Response(code, { headers: { 'Content-Type': 'application/wasm' } })),
+        new Response(check).arrayBuffer().then(digest),
+      ])
+      if (actual !== hash) throw Error('預編譯檔與教材版本不符')
+      return module
+    }
     let bytes = await res.arrayBuffer()
     if (new Uint8Array(bytes)[0] === 31) {
       const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))
@@ -71,6 +88,7 @@ const LessonSpeed = (() => {
     try {
       ensure()
       program(key).catch(() => {})
+      matches(key, studioCatalog.items[key].code).catch(() => {})
     } catch {
       release()
     }

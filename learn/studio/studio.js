@@ -672,9 +672,11 @@ const Studio = (() => {
           ? stage === 1
             ? '已停止啟動教室，程式尚未送出。'
             : '已停止等待。正在通知 Binder 停止工作。'
-          : local || !python
-            ? '已停止等待。遠端工作可能繼續至期限。'
-            : '已停止執行。',
+          : sourceLabel === 'WebAssembly'
+            ? '已停止本機執行。'
+            : local || !python
+              ? '已停止等待。遠端工作可能繼續至期限。'
+              : '已停止執行。',
       )
     }
     function show(res) {
@@ -714,10 +716,11 @@ const Studio = (() => {
           '</div>'
       }
       if (out) {
-        markup += '<b>標準輸出</b>'
+        const fold = !res.ok && v.lang === 'sql' && out.length > 2000
+        markup += fold ? '<details><summary>展開完整測試輸出（含重複 SQL）</summary>' : '<b>標準輸出</b>'
         if (!out.trim())
           markup += '<p>只有空白字元，包含 ' + (out.match(/\n/g)?.length || 0) + ' 個換行。</p>'
-        markup += '<pre id="stdout" tabindex="0"></pre>'
+        markup += '<pre id="stdout" tabindex="0"></pre>' + (fold ? '</details>' : '')
       }
       if (err)
         markup +=
@@ -935,7 +938,8 @@ const Studio = (() => {
       }
       button.addEventListener('pointerenter', prepare, { once: true })
       button.addEventListener('focus', prepare, { once: true })
-      if (LessonSpeed.wasm(k) || LessonSpeed.kind(k) === 'python')
+      if (LessonSpeed.wasm(k) && !load(k).code) prepare()
+      else if (LessonSpeed.kind(k) === 'python')
         setTimeout(() => {
           if (button.isConnected) prepare()
         }, 80)
