@@ -58,7 +58,7 @@ const Playground = (() => {
           .join('') + 'extern crate self as harbor;\npub use db::Store;\npub use history::Report;\n'
       if (checked) {
         tests = true
-        const test = ['c42', 'c43', 'c44'].includes(key) ? 'c44' : 'c27'
+        const test = ['c22', 'c42', 'c43', 'c44'].includes(key) ? 'c44' : 'c27'
         const suite =
           test === 'c27'
             ? source(test)

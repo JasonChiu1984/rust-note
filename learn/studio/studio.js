@@ -27,7 +27,82 @@ const Studio = (() => {
       return false
     }
   }
+  // rusqlite reports a byte offset in the failing statement, which may be
+  // a suffix of a batch. Never jump to the Rust test harness line for SQL.
+  function sqlLocation(log, source) {
+    const m = /SqlInputError \{[^\n]*?sql: ("(?:[^"\\]|\\.)*"), offset: (\d+)/.exec(log)
+    if (!m) return 0
+    try {
+      const statement = JSON.parse(m[1])
+      const start = source.indexOf(statement)
+      if (!statement || start < 0 || source.lastIndexOf(statement) !== start) return 0
+      const bytes = new TextEncoder().encode(statement)
+      const offset = Number(m[2])
+      if (offset > bytes.length) return 0
+      const prefix = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, offset))
+      return source.slice(0, start + prefix.length).split('\n').length
+    } catch {
+      // A truncated or ambiguous log can still show the compiler message.
+      return 0
+    }
+  }
   function explain(log, kind, offset = 0) {
+    if (kind === 'sql' && /SqlInputError|syntax error/i.test(log)) {
+      const missing = log.match(/msg: "no such (column|table|function): ([^"\\\n]{1,96})"/i)
+      if (missing) {
+        const what = {
+          column: '找不到欄位「' + missing[2] + '」。請對照資料表定義，並檢查 FROM 或 JOIN 的別名。',
+          table: '找不到資料表「' + missing[2] + '」。請確認表名與建立或遷移的執行順序。',
+          function: '找不到函式「' + missing[2] + '」。請檢查函式名稱及目前的 SQLite 版本是否支援。',
+        }
+        return 'SQLite ' + what[missing[1].toLowerCase()]
+      }
+      const near = log.match(/near \\?"([^"\\\n]{1,64})\\?": syntax error/i)
+      const where = near
+        ? '請檢查「' + near[1] + '」與前一個詞的拼法、逗號和括號。'
+        : '請核對關鍵字、括號和敘述結尾。'
+      return 'SQLite 無法解析這段 SQL。' + where + 'offset 是從本次 SQL 片段開頭算起的 UTF-8 位元組數。'
+    }
+    if (kind === 'rs' && log.includes('E0308')) {
+      const pair = log.match(/expected `([^`\n]+)`, found `([^`\n]+)`/)
+      if (pair) {
+        const [, want, got] = pair
+        const tip =
+          got === '&str' && /^[iu](8|16|32|64|128|size)$/.test(want)
+            ? '整數常值可直接寫數字。若來源是文字，請用 parse::<' + want + '>() 轉換並處理失敗。'
+            : got === '()'
+              ? '檢查區塊最後一行是否多了分號，或缺少回傳值。'
+              : '對照宣告與右側運算式，檢查是否需要借用或轉換型別。'
+        return '型別不符。這裡需要 ' + want + '，實際得到 ' + got + '。' + tip
+      }
+    }
+    if (kind === 'go') {
+      const missing = log.match(/\.go:\d+:\d+: undefined: ([^\s]+)/)
+      if (missing)
+        return (
+          '名稱尚未定義。請核對 ' +
+          missing[1] +
+          ' 的大小寫與宣告位置。若來自其他套件，請檢查 import 與套件前綴。'
+        )
+    }
+    if (kind === 'py') {
+      const key = log.match(/^KeyError:\s*(.+)$/m)
+      if (key)
+        return (
+          '找不到鍵 ' +
+          key[1].slice(0, 90) +
+          '。請用 key in mapping 確認鍵是否存在，或用 mapping.get(key, 預設值)。值為 0 的鍵也可以存在。'
+        )
+      const missing = log.match(/^NameError: name '([^']+)' is not defined/m)
+      if (missing)
+        return (
+          '名稱尚未定義。執行到這一行時找不到 ' +
+          missing[1] +
+          '。請檢查拼字，並確認賦值或 import 已在可見的作用域內執行。'
+        )
+    }
+    if (kind === 'sh' && /syntax error.*then/i.test(log))
+      return 'Shell 語法錯誤。檢查 if 和 then 之間是否有條件，條件後要換行或加分號，最後用 fi 結束。也請核對引號是否成對。'
     if (/CHECK constraint failed|ConstraintViolation|SqliteFailure.*constraint/i.test(log)) {
       const check = log.match(/CHECK constraint failed: ([^"\n]+)/i)
       return (
@@ -36,8 +111,6 @@ const Studio = (() => {
         '對照失敗測試寫入的數值，確認邊界是否包含等號。'
       )
     }
-    if (kind === 'sql' && /syntax error|SqlInputError/i.test(log))
-      return 'SQLite 無法解析這段 SQL。請從 near 或 offset 指出的關鍵字往前檢查括號、逗號和敘述結尾。'
     if (kind === 'rs' && log.includes('E0599'))
       return '這個型別沒有可用的同名方法。先看編譯器指出的接收者型別，核對方法拼字與提供方法的 trait 是否已匯入。'
     const assertion =
@@ -255,9 +328,9 @@ const Studio = (() => {
       !cloud &&
       (key === 'm03rs'
         ? '線上版將 extended_code 轉為 i32，以配合新版 rusqlite。'
-        : ['c17', 'c18', 'c19', 'c20', 'c21', 'c22', 'm02', 'm03', 'm04', 'm05', 'm06', 'm07'].includes(key)
+        : ['c17', 'c18', 'c19', 'c20', 'c21', 'm02', 'm03', 'm04', 'm05', 'm06'].includes(key)
           ? '執行前六項業務測試。完整環境可跑全部十四項，包含並行競爭測試。'
-          : ['c42', 'c43', 'c44', 'm11', 'm12'].includes(key)
+          : ['c22', 'c42', 'c43', 'c44', 'm07', 'm11', 'm12'].includes(key)
             ? '使用 Harbor 核心與 9 項完整性測試。'
             : v.cases
               ? '以選取值作為第一個命令列參數。'
@@ -455,7 +528,7 @@ const Studio = (() => {
           : log
       let markup = ''
       if (!res.ok) {
-        let n = locationLine(log, v.path, res.offset)
+        let n = v.lang === 'sql' ? sqlLocation(log, editor.read()) : locationLine(log, v.path, res.offset)
         if (key === 'l05net' && /BadNodeIdUnknown|BadNodeIdInvalid/.test(diagnostic)) {
           const declaration = editor
             .read()
@@ -463,7 +536,7 @@ const Studio = (() => {
             .findIndex((line) => /^\s*node\s*=\s*client\.get_node\(/.test(line))
           if (declaration >= 0) n = declaration + 1
         }
-        const jump = n > 0 && n <= editor.read().split('\n').length && v.lang !== 'sql'
+        const jump = n > 0 && n <= editor.read().split('\n').length
         markup =
           '<div class="diagnosis"><strong>如何排查</strong><p>' +
           esc(explain(diagnostic, v.lang, res.offset)) +
