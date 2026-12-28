@@ -124,6 +124,10 @@ class Runner(APIHandler):
         ):
             raise HTTPError(400)
         state.update(id=job, task=asyncio.create_task(execute(self.request.body)))
+        # The short POST wait saves a second round trip for fast programs.
+        # A client losing the response still resumes via the original ID.
+        if self.get_argument("wait", "") == "1":
+            return await self.get(job)
         self.finish({"running": True})
 
     async def get(self, job):
@@ -132,7 +136,7 @@ class Runner(APIHandler):
             raise HTTPError(404)
         if not state["task"].done() and self.get_argument("wait", "") == "1":
             # A dropped HTTP request must not cancel the computation.
-            await asyncio.wait({state["task"]}, timeout=4)
+            await asyncio.wait({state["task"]}, timeout=6)
             if state["id"] != job:
                 raise HTTPError(404)
         if not state["task"].done():

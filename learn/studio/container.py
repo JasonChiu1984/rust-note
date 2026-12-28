@@ -104,6 +104,10 @@ def main():
         ):
             cmd = [str(binary)]
         run(cmd + [request.get("arg", "")], "modules", stdin)
+    elif key in {"c42", "m07", "m11", "m12"} and "HARBOR_ONLINE" in os.environ:
+        # Match the same nine integrity tests served by Rust Playground,
+        # including native thread contention and SQLite locking.
+        run(["cargo", "test", "--locked", "--test", "integrity"])
     elif key in ("c26", "c45"):
         http_demo(key == "c45")
     elif path.parent.name == "labs" and lang == ".rs":
