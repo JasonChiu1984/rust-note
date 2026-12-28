@@ -2,11 +2,32 @@
 
 收貨 10 件，預約 3 件，再重送同一張訂單，庫存會剩下 7 件還是 4 件？本教材從 Rust 所有權、錯誤處理與資料型別出發，逐步追到 HTTP 請求、資料庫交易與重送保護。
 
-**[下載完整離線教材](Rust-Offline.zip?raw=true)**　｜　**[查看 Rust 專案原始碼](interactive/harbor/src)**　｜　**[查閱三語語法速查表](interactive/harbor/Syntax.md)**
+**[下載原版離線教材](Rust-Offline.zip?raw=true)**　｜　**[查看 Rust 專案原始碼](interactive/harbor/src)**　｜　**[查閱三語語法速查表](interactive/harbor/Syntax.md)**
+
+## 互動教室
+
+下載儲存庫的 ZIP 並完整解壓，雙擊根目錄的 `index.html` 即可上課。要使用靜態版與 PDF，請開啟 `library.html`。若行動裝置的檔案預覽限制 JavaScript，請在電腦的瀏覽器開啟互動版。
+
+- 在「所有權與移動」按下一步，沿著第 6、8、9 行觀察商品代碼的擁有者。想知道何時觸發 E0382，可以先試隨堂練習。
+- 用左上角的書名選單切換三冊。搜尋 `hold` 可以直接進到訂單模組的逐行解說。按 Ctrl K 或 ⌘ K 開啟搜尋。
+- 在「實驗室」先送出 B 五件的請求，檢查 A 有沒有被扣除。再改為四件，測試重送與第 160 秒的到期邊界。網頁用瀏覽器模擬交易規則，實際資料庫測試請見下方。
+- 110 課各有一道測驗。第一次答錯會出現提示，重試後可讀解析。筆記、收藏與進度保存在目前瀏覽器，可從「我的筆記」下載文字備份。
+
+### 維護網站
+
+網站可從子目錄提供服務，使用靜態檔案與雜湊連結。GitHub Pages 的來源選 `main` 和 `/ (root)`。編輯講義或題庫後，從儲存庫根目錄執行下列命令，並將重新產生的 `learn/content.js` 一起提交。建置時使用 Python 3.12。
+
+```sh
+python3 -m pip install lxml==6.1.1 Pygments==2.21.0
+python3 learn/build.py
+python3 -m http.server 8000 --bind 127.0.0.1
+```
+
+開啟 http://127.0.0.1:8000/ 即可使用。另開終端機，執行 `python3 -m pip install playwright` 及 `python3 -m playwright install chromium` 後，可使用 `python3 learn/test_site.py` 跑回歸測試。詳見[本次網站校閱與測試](learn/REVIEW.md)。
 
 ## 開始閱讀
 
-手機可以直接選下方 PDF。電腦若要閱讀網頁版，請下載離線教材、完整解壓，再用瀏覽器開啟最外層的 `index.html`。GitHub 預覽 HTML 時會顯示原始碼。網頁版三冊皆可在停用 JavaScript 時閱讀。
+手機可以直接選下方 PDF。電腦若要閱讀網頁版，請下載離線教材、完整解壓，再用瀏覽器開啟原版壓縮檔內的 `index.html`。GitHub 預覽 HTML 時會顯示原始碼。網頁版三冊皆可在停用 JavaScript 時閱讀。
 
 | 教材 | 內容 | 實作指南 |
 | --- | --- | --- |

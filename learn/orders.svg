@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="預約 hold 和批次清理 sweep 都透過 Store::write，在同一筆交易更新 stock、orders 並呼叫 stock::record。hold 直接 load 比對重送，sweep 逐單進入 transition，載入訂單並由 Order::next 判斷狀態。" viewBox="0 0 840 354">
+<defs><marker id="ordersArrow" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0 0L7 3L0 6Z" fill="#556681"/></marker></defs>
+<g fill="none" stroke="#556681" stroke-width="1.7" marker-end="url(#ordersArrow)">
+<path d="M186 156H325"/><path d="M654 156H515"/><path d="M384 131V97L260 97V62"/><path d="M456 131V97L580 97V62"/>
+<path d="M108 181V274"/><path d="M732 181V230"/><path d="M654 255H315V299H186"/><path d="M654 267L602 314H514"/></g>
+<g fill="#f0f3fb" stroke="#bec9e1" stroke-width="1.3">
+<rect x="166" y="12" width="188" height="50" rx="10"/><rect x="486" y="12" width="188" height="50" rx="10"/>
+<rect x="30" y="131" width="156" height="50" rx="10"/><rect x="654" y="131" width="156" height="50" rx="10"/><rect x="325" y="131" width="190" height="50" rx="10" fill="#5146c7" stroke="#5146c7"/>
+<rect x="30" y="274" width="156" height="50" rx="10"/><rect x="654" y="230" width="156" height="50" rx="10"/><rect x="346" y="289" width="168" height="50" rx="10"/></g>
+<g text-anchor="middle" font-size="18" fill="#21304a" font-family="monospace"><text x="260" y="44">stock、orders</text><text x="580" y="44">stock::record</text><text x="108" y="162">hold</text><text x="420" y="162" fill="white">Store::write</text><text x="732" y="162">sweep</text><text x="108" y="305">load</text><text x="732" y="261">transition</text><text x="430" y="320">Order::next</text></g>
+<g font-size="16" text-anchor="middle" fill="#334869"><text x="255" y="144">預約交易</text><text x="584" y="144">每批一筆交易</text><text x="323" y="87">更新資料</text><text x="517" y="87">記錄異動</text><text x="159" y="229">比對重送</text><text x="763" y="210">逐單</text><text x="440" y="244">載入訂單</text><text x="563" y="304">判斷狀態</text></g>
+</svg>
