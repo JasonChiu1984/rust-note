@@ -14,6 +14,8 @@
 - 用左上角的書名選單切換三冊。搜尋 `hold` 可以直接進到訂單模組的逐行解說。按 Ctrl K 或 ⌘ K 開啟搜尋。
 - 在「實驗室」先送出 B 五件的請求，檢查 A 有沒有被扣除。再改為四件，測試重送與第 160 秒的到期邊界。網頁用瀏覽器模擬交易規則，實際資料庫測試請見下方。
 - 110 課各有一道測驗。第一次答錯會出現提示，重試後可讀解析。筆記、收藏與進度保存在目前瀏覽器，可從「我的筆記」下載文字備份。
+- 在[三語輸出預測](https://jasonchiu1984.github.io/rust-note/#s24/rs)填入每行結果，核對第一個差異。最後兩組改為預測測試數。
+- 在[交易回放](https://jasonchiu1984.github.io/rust-note/#lab)選第 3 筆，比較逐筆讀取和只讀已提交交易時的 A 庫存。
 
 ### 維護網站
 
@@ -25,7 +27,16 @@ python3 learn/build.py
 python3 -m http.server 8000 --bind 127.0.0.1
 ```
 
-開啟 http://127.0.0.1:8000/ 即可使用。另開終端機，執行 `python3 -m pip install playwright` 及 `python3 -m playwright install chromium` 後，可使用 `python3 learn/test_site.py` 跑回歸測試。詳見[本次網站校閱與測試](learn/REVIEW.md)。
+開啟 http://127.0.0.1:8000/ 即可使用。下面兩組測試會自行啟動本機服務。若要檢查已發布的 GitHub Pages，請在測試指令後加上 `--live`。
+
+```sh
+python3 -m pip install playwright pymupdf
+python3 -m playwright install chromium
+python3 learn/acceptance/run.py
+python3 learn/test_site.py
+```
+
+[本輪 20 項評分與複驗紀錄](learn/RECHECK.md) · [上一輪校閱](learn/REVIEW.md)
 
 ## 開始閱讀
 

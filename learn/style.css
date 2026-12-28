@@ -157,3 +157,27 @@ html{scroll-padding-top:calc(var(--nav) + 10px);scroll-padding-bottom:80px}
 @media(max-width:730px){#track{max-width:none}.drawer #head nav{visibility:hidden}.drawer #side{bottom:0}}
 @media(max-width:730px){.tabs{flex-wrap:wrap;gap:0 17px}.tabs a{min-height:44px}.tabs a[aria-current]{background:var(--tint);border-radius:5px 5px 0 0}.tabs a{padding-inline:3px}}
 @media(max-width:380px){.tabs{gap:0 10px}}
+#modal.wide .editor pre{font-size:clamp(17px,1.65vw,23px);line-height:1.85}
+#modal.wide .editor{border-radius:10px;overflow:hidden}
+#page mark{background:#ffdf79;color:#292231;border-radius:2px}
+#conflict:not(:empty){background:var(--soft);border-inline-start:4px solid var(--brand);padding:15px;margin:12px 0}
+#conflict pre{white-space:pre-wrap;font:inherit;margin-bottom:16px;max-height:190px}
+.predict{border:1px solid var(--line);padding:20px;border-radius:12px;margin-block:22px}
+.predict label{font-size:18px;font-weight:650}
+.predict textarea{height:auto;min-height:54px;font:15px/1.65 var(--mono);margin:12px 0;display:block}
+.predict p{font-size:14px;color:var(--sub);margin-top:6px}
+.predict [role=status]:not(:empty){margin-top:14px;color:var(--ink);font-weight:600}
+.predict .actions{gap:8px}
+.timeline{border-top:1px solid var(--line);margin-top:34px;padding-top:30px}
+.timeline p{max-width:42em;margin-block:14px}
+.timeline label{font-weight:650}
+.timeline output{font-family:var(--mono);color:var(--brand)}
+.timeline input{display:block;accent-color:var(--brand);height:42px;padding:0;margin:0}
+#ticks{gap:6px}
+#ticks button{font:inherit;font-size:14px;flex:1 0 80px;min-height:40px;border:1px solid var(--line);border-radius:8px}
+#ticks button[aria-pressed=true]{color:var(--brand);border-color:currentColor;background:var(--tint)}
+.pairs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:18px;margin-block:23px}
+.pairs h3{color:var(--brand);font:650 16px var(--mono);margin-bottom:10px}
+.pairs table{width:100%;border-collapse:collapse;font-size:15px;font-variant-numeric:tabular-nums}
+.pairs td,.pairs th{text-align:center;padding-inline:6px}
+.timeline pre{background:#1c2034;color:#fff;padding:14px;border-radius:8px;font-size:14px}

@@ -62,8 +62,18 @@ function save(){
 window.addEventListener('storage',e=>{
  if(e.key!==key||!persistent)return
  state=readState();baseline=structuredClone(state)
+ if(document.documentElement.classList.contains('dark')!==state.dark){
+  document.documentElement.classList.toggle('dark',state.dark)
+  const toggle=$('[data-a=theme]')
+  toggle.innerHTML=I(state.dark?'sun':'moon',19)
+  toggle.title=state.dark?'切換淺色':'切換深色'
+  toggle.setAttribute('aria-label',toggle.title)
+ }
  if(mode==='notes')notebook()
  if(mode==='lesson'){
+  if(tab==='quiz'){
+   $('.quiz .over').textContent=state.done[current]?'已答對 · 可再練習':state.wrong[current]?'待複習':'單選題'
+  }
   const btn=$('[data-a=favorite]')
   btn.setAttribute('aria-pressed',!!state.fav[current]);btn.title=state.fav[current]?'取消收藏':'收藏本課';btn.setAttribute('aria-label',btn.title)
   if(!$('#side').contains(document.activeElement))side()
@@ -109,7 +119,7 @@ function route(){
  document.title=(mode==='lesson'?title(current):mode==='notes'?'我的筆記':mode==='lab'?'訂單實驗室':'閱讀指南')+' · Harbor Rust'
  window.scrollTo(0,0)
  main.focus({preventScroll:true})
- if(searchTerm){findInLesson(encodeURIComponent(searchTerm));searchTerm=''}
+ if(searchTerm){findInLesson(searchTerm);searchTerm=''}
  else if(line)jump(line)
 }
 function jump(id){const a=document.getElementById(id);if(a){a.scrollIntoView({block:'center'});a.classList.add('lit');setTimeout(()=>a.classList.remove('lit'),2600)}}
@@ -143,14 +153,14 @@ function quiz(){
  const d=lessons[current], [q,correct,b,c,explain]=d.q
  const pos=(ids.indexOf(current)*7+current.charCodeAt(0)+Math.floor(ids.indexOf(current)/4))%3
  const answers=[b,c];answers.splice(pos,0,correct)
- $('#page').innerHTML='<div class="quiz"><div class="over">'+(state.done[current]?'已答對 · 可再練習':'單選題')+'</div><h2>'+esc(q)+'</h2>'+answers.map((a,i)=>'<button data-answer="'+i+'"><b>'+'ABC'[i]+'</b>'+esc(a)+'</button>').join('')+'<div role="status" id="feedback"></div></div><div class="reader">'+d.parts.quiz+'</div>'
+ $('#page').innerHTML='<div class="quiz"><div class="over">'+(state.done[current]?'已答對 · 可再練習':state.wrong[current]?'待複習':'單選題')+'</div><h2>'+esc(q)+'</h2>'+answers.map((a,i)=>'<button data-answer="'+i+'"><b>'+'ABC'[i]+'</b>'+esc(a)+'</button>').join('')+'<div role="status" id="feedback"></div></div><div class="reader">'+d.parts.quiz+'</div>'
  $$('[data-answer]').forEach((btn,i)=>btn.onclick=()=>{
   const ok=i===pos
   $$('[data-answer]').forEach(b=>b.className='')
   btn.className=ok?'yes':'no'
   if(!ok)failed++
   $('.quiz .over').textContent=ok?'已答對 · 可再練習':'待複習'
-  const help=book==='m'?'src':book==='s'?'rs':'read'
+  const help=current[0]==='m'?'src':current[0]==='s'?'rs':'read'
   $('#feedback').innerHTML=!ok&&failed===1?'<strong>再想一次</strong>　'+esc(hints[current])+' <a href="#'+current+'/'+help+'">回看原例 →</a>':'<strong>'+(ok?'答對了':'再試一次')+'</strong>　'+esc(explain)
   if(ok){state.done[current]=1;delete state.wrong[current]}else{state.wrong[current]=1;delete state.done[current]}
   save();side()
@@ -206,42 +216,54 @@ function modal(title,content,type=''){
  m.showModal()
 }
 let searchTerm=''
-function findInLesson(encoded){
- let q
- try{q=decodeURIComponent(encoded).toLowerCase()}catch{return}
- if(!q)return
- const walk=document.createTreeWalker($('#page'),NodeFilter.SHOW_TEXT)
+function normal(s){return s.toLowerCase().replace(/\s+/g,' ')}
+// Use the same whitespace rules as the index. Map each normalized character
+// back to its UTF-16 range so a match may cross tokens and indented lines.
+function findInLesson(term){
+ const needle=normal(term).trim()
+ if(!needle)return
+ const host=$('#page')
+ const walk=document.createTreeWalker(host,NodeFilter.SHOW_TEXT)
+ const ranges=[],chunks=[]
+ let raw='',lastSpace=false
  while(walk.nextNode()){
-  let node=walk.currentNode,el=node.parentElement
-  if(el.closest('svg'))continue
-  const i=node.data.toLowerCase().indexOf(q)
-  if(i===-1)continue
-  if(el.closest('details'))el.closest('details').open=true
-  const r=document.createRange()
-  r.setStart(node,i);r.setEnd(node,Math.min(node.length,i+q.length))
-  const mark=document.createElement('mark');r.surroundContents(mark)
-  mark.tabIndex=-1;mark.focus({preventScroll:true});mark.scrollIntoView({block:'center',inline:'center'})
-  return
+  const node=walk.currentNode
+  if(node.parentElement.closest('svg,button.icon'))continue
+  const start=raw.length
+  raw+=node.data
+  chunks.push({node,start,end:raw.length})
  }
- for(const el of $$('#page code,#page pre,#page p,#page h2,#page h3,#page td')){
-  if(el.textContent.toLowerCase().includes(q)){
-   if(el.closest('details'))el.closest('details').open=true
-   const walk=document.createTreeWalker(el,NodeFilter.SHOW_TEXT)
-   let start=el.textContent.toLowerCase().indexOf(q),left=q.length,first
-   const parts=[]
-   while(walk.nextNode()&&left>0){
-    const n=walk.currentNode
-    if(start>=n.length){start-=n.length;continue}
-    const len=Math.min(left,n.length-start)
-    parts.push([n,start,start+len]);left-=len;start=0
-   }
-   for(const [n,from,to] of parts){
-    const r=document.createRange();r.setStart(n,from);r.setEnd(n,to)
-    const mark=document.createElement('mark');r.surroundContents(mark);first??=mark
-   }
-   if(first){first.tabIndex=-1;first.focus({preventScroll:true});first.scrollIntoView({block:'center',inline:'center'})}
-   return
+ let text=''
+ for(let j=0;j<raw.length;j++){
+  const space=/\s/.test(raw[j])
+  if(!space||!lastSpace){
+   const v=space?' ':raw[j].toLowerCase()
+   text+=v
+   for(let n=0;n<v.length;n++)ranges.push(j)
   }
+  lastSpace=space
+ }
+ const index=text.indexOf(needle)
+ if(index<0)return
+ const from=ranges[index],to=ranges[index+needle.length]??raw.length
+ let first
+ for(const {node,start,end} of chunks){
+  if(end<=from||start>=to||!node.length)continue
+  const r=document.createRange()
+  r.setStart(node,Math.max(0,from-start))
+  r.setEnd(node,Math.min(node.length,to-start))
+  const mark=document.createElement('mark')
+  r.surroundContents(mark)
+  for(let el=mark.parentElement;el&&el!==host;el=el.parentElement){
+   if(el.tagName==='DETAILS')el.open=true
+   if(el.id==='modelAnswer'&&el.hidden)$('[data-reveal]').click()
+  }
+  first??=mark
+ }
+ if(first){
+  first.tabIndex=-1
+  first.focus({preventScroll:true})
+  first.scrollIntoView({block:'center',inline:'center'})
  }
 }
 function search(){
@@ -261,7 +283,7 @@ function search(){
   })
  }
  input.oninput=()=>{
-  let q=input.value.trim().toLowerCase(),results=[]
+  let q=normal(input.value).trim(),results=[]
   for(let {id,text} of window.searchIndex) for(let [k,s] of Object.entries(text)){
     const i=s.toLowerCase().indexOf(q)
     if(i<0)continue
@@ -275,9 +297,44 @@ function search(){
  input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)$('#results a')?.click()}
  input.oninput()
 }
+let memoOriginal=''
 function edit(){
- modal(title(current)+' · 課堂筆記','<textarea id="memo" aria-label="本課筆記" placeholder="寫下假設、實測輸出，或留給下次的問題。" maxlength="12000"></textarea><p>只存在這個瀏覽器，清空文字再儲存即可刪除。</p><button class="btn" data-a="save">儲存筆記</button>')
- $('#memo').value=state.notes[current]||'';$('#memo').focus()
+ modal(title(current)+' · 課堂筆記','<label for="memo">本課筆記</label><textarea id="memo" placeholder="寫下假設、實測輸出，或留給下次的問題。" maxlength="12000"></textarea><div id="conflict" role="alert"></div><p>只存在這個瀏覽器，清空文字再儲存即可刪除。</p><button class="btn" data-a="save">儲存筆記</button>')
+ memoOriginal=state.notes[current]||''
+ $('#memo').value=memoOriginal
+ $('#memo').focus()
+}
+function saveMemo(){
+ const draft=$('#memo').value.trim()
+ const other=persistent?(readState().notes[current]||''):(state.notes[current]||'')
+ if(other!==memoOriginal&&other!==draft){
+  const conflict=$('#conflict')
+  conflict.innerHTML='<b>另一個分頁剛更新這一課。</b><p>你的草稿仍在上方，已儲存的版本如下。請先比對，再決定保留哪一份。</p><pre></pre><div class="actions"><button class="btn alt" data-a="keep">讀入已儲存版本</button><button class="btn alt" data-a="merge">合併兩份文字</button></div><p>再次按「儲存筆記」才會以上方文字取代已儲存版本。</p>'
+  conflict.querySelector('pre').textContent=other||'（已刪除）'
+  const memo=$('#memo'),merge=conflict.querySelector('[data-a="merge"]')
+  function choose(text){
+   memo.value=text
+   memo.oninput=null
+   conflict.replaceChildren()
+   memo.focus()
+  }
+  conflict.querySelector('[data-a="keep"]').onclick=()=>choose(other)
+  memo.oninput=()=>{
+   const latest=memo.value.trim()
+   const large=other.length+latest.length+2>memo.maxLength
+   merge.disabled=!other||!latest||large
+   merge.textContent=large?'合併會超過 12,000 字元':'合併兩份文字'
+  }
+  memo.oninput()
+  merge.onclick=()=>choose(other+'\n\n'+memo.value.trim())
+  memoOriginal=other
+  conflict.scrollIntoView({block:'nearest'})
+  return
+ }
+ if(persistent)baseline.notes[current]=other||undefined
+ state.notes[current]=draft
+ save();closeDialog()
+ if(persistent)toast(draft?'筆記已儲存':'筆記已清空')
 }
 function notebook(){
  const sets=[['待複習','wrong'],['課堂筆記','notes'],['收藏','fav'],['已答對','done']]
@@ -294,7 +351,54 @@ function copy(text){
  if(!navigator.clipboard)return fallback()
  navigator.clipboard.writeText(text).then(()=>toast('已複製程式碼')).catch(fallback)
 }
+// Compare a learner's prediction with the published output. Never execute
+// visitor input. A single terminal newline is optional, other spacing matters.
+function outputPractice(){
+ const result=$('#page .result')
+ if(!result)return
+ const isTest=Number(current.slice(1))>=50
+ const answer=isTest?String(Number(current.slice(1))-49):result.querySelector('pre').textContent
+ const lines=answer.split('\n')
+ const form=document.createElement('form')
+ form.className='predict'
+ form.innerHTML='<label for="guess">'+(isTest?'預測會執行幾個測試':'先寫出你預測的輸出')+'</label>'+
+ '<p id="rule">'+(isTest?'只填測試數量。編譯和載入模組不算一個測試。':'逐行輸入，保留空格與大小寫。最後一個換行可省略。')+'以下比對教材的驗收值，不會執行輸入的文字。</p>'+
+ '<textarea id="guess" rows="'+Math.max(1,lines.length)+'" aria-describedby="rule" maxlength="500" spellcheck="false" autocapitalize="off"></textarea>'+
+ '<div class="actions"><button class="btn">核對答案</button><button class="btn alt" type="button" data-reveal aria-expanded="false" aria-controls="modelAnswer">顯示答案</button></div><p role="status"></p>'
+ result.before(form)
+ result.hidden=true
+ result.id='modelAnswer'
+ const toggle=form.querySelector('[data-reveal]')
+ function reveal(visible){
+  result.hidden=!visible
+  toggle.textContent=visible?'隱藏答案':'顯示答案'
+  toggle.setAttribute('aria-expanded',visible)
+ }
+ toggle.onclick=()=>reveal(result.hidden)
+ const input=form.querySelector('textarea'),response=form.querySelector('[role=status]')
+ input.oninput=()=>{response.textContent='';reveal(false)}
+ form.onsubmit=event=>{
+  event.preventDefault()
+  const actual=input.value.replace(/\n$/,'')
+  let feedback
+  if(!actual)feedback='先寫下你的預測，或點「顯示答案」查看驗收值。'
+  else if(actual===answer){
+   feedback=isTest?'答對了。再檢查所有測試是否都通過，且沒有被略過。':'完全相符。試試「隨堂練習」中的變更題。'
+   reveal(true)
+  }else if(isTest)feedback='再數一次有測試標記的函式或方法，不必計入受測函式。'
+  else{
+   const rows=actual.split('\n')
+   const diff=lines.findIndex((line,i)=>line!==rows[i])
+   if(diff===-1)feedback='從第 '+(lines.length+1)+' 行開始有多餘的輸出。'
+   else if(rows[diff]===undefined)feedback='少了第 '+(diff+1)+' 行，回頭找下一次輸出。'
+   else feedback='第 '+(diff+1)+' 行不同。'+(rows[diff].trim()===lines[diff].trim()?'核對首尾空格。':'核對這一行的值、分隔符號與大小寫。')
+  }
+  response.textContent=feedback
+ }
+}
+
 function enhance(){
+ if(mode==='lesson'&&current[0]==='s'&&['py','go','rs'].includes(tab))outputPractice()
  $$('.reader a[href^="#"]').forEach(a=>{
    let id=a.hash.slice(1)
    if(id==='syntax')a.href='#c0/read/syntax'
@@ -318,12 +422,12 @@ function enhance(){
   cap.lastChild.onclick=()=>{
    zoom=1
    modal(label,'<div class="actions">'+iconBtn('out','minus','縮小')+'<span id="scale">100%</span>'+iconBtn('in','plus','放大')+'</div><div id="diagram" tabindex="0"></div>','wide')
-   const svg=f.querySelector('svg').cloneNode(true)
+   const svg=f.querySelector('svg[role=img]').cloneNode(true)
    svg.style.width='100%';svg.style.minWidth='0';svg.querySelectorAll('[id]').forEach(n=>n.id='zoom-'+n.id)
    $('#diagram').innerHTML=svg.outerHTML.replaceAll('url(#','url(#zoom-')
   }
  })
- if(mode==='lesson'&&book==='m'&&tab==='compare'){
+ if(mode==='lesson'&&current[0]==='m'&&tab==='compare'){
   const cases=$$('.reader table:first-of-type tbody tr').filter(r=>r.closest('table')===$('.reader table'))
   for(const row of cases){
    const cell=row.cells[0],arg=cell.textContent
@@ -338,8 +442,41 @@ function enhance(){
   $('.reader .cmd')?.insertAdjacentHTML('beforebegin','<p class="hint">點表格第一欄切換參數，核對三條命令與預期輸出。這裡使用隨書測資，不會啟動編譯器。</p>')
  }
 }
+// Recorded from the CLI on a fresh database. These events are independent
+// of the editable order simulator above.
+function timeline(){
+ const section=document.createElement('section')
+ section.className='timeline'
+ section.innerHTML='<p class="over">實機紀錄 · demo.sh</p><h2>一張預約單，為什麼有兩筆流水？</h2>'+
+ '<p>這裡換一份獨立資料。先收 A 10 件、B 5 件，再用同一張訂單預約 A 3 件、B 1 件，重送後確認。移到第 3 筆，找出哪一種讀法只記到半張單。</p>'+
+ '<label for="point">回放至序號 <output id="seq" for="point"></output></label>'+
+ '<input type="range" id="point" min="0" max="6" step="1" value="3">'+
+ '<div id="ticks" class="actions">'+['起點','收 A','收 B','預留 A','預留 B','售出 A','售出 B'].map((v,i)=>'<button data-seq="'+i+'">'+i+' '+v+'</button>').join('')+'</div>'+
+ '<div id="trace" aria-live="polite"></div><details><summary>如何重現這七組結果？</summary>'+
+ '<p>資料來自 Harbor 的實際 CLI 輸出。請在 interactive/harbor 目錄用全新的示範資料庫啟動服務，再於同一目錄的另一個終端機依序執行下列指令。兩邊的 HARBOR_DB 必須指向同一個檔案。驗收程式會自行執行 demo.sh。</p>'+
+ '<pre tabindex="0">python3 tests/demo_check.py\ncargo run --locked -- snapshot 3\ncargo run --locked -- committed 3</pre>'+
+ '<p>改用 5 試試看。重送沒有多記一筆，所以 5、6 才是確認事件。<a href="#m07/src">查閱 history.rs 的回放邏輯 →</a></p></details>'
+ $('.lab').closest('.wrap').append(section)
+ const point=$('#point')
+ function table(name,rows){
+  const html=rows.map(r=>'<tr><th scope="row">'+r.sku+'</th><td>'+r.available+'</td><td>'+r.held+'</td><td>'+r.sold+'</td></tr>').join('')
+  return '<div><h3>'+name+'</h3><table aria-label="'+name+'"><thead><tr><th>品項</th><th>可用</th><th>預留</th><th>已售</th></tr></thead><tbody>'+(html||'<tr><td colspan="4">尚未收貨</td></tr>')+'</tbody></table></div>'
+ }
+ function update(){
+  const i=point.valueAsNumber,[rows,report]=traceData[i]
+  $('#seq').textContent=i+' / 6'
+  $$('[data-seq]').forEach(b=>b.setAttribute('aria-pressed',Number(b.dataset.seq)===i))
+  const why=i===3?'逐列回放只讀到 A 的預留，B 還沒扣。這兩列一起提交，所以最後完整的狀態停在第 2 筆。':i===5?'A 已出現在售出欄，但 B 還在預留欄。同張單的確認要到第 6 筆才完整，所以交易查詢返回第 4 筆。':i===0?'沒有事件，兩個查詢都回傳空的庫存清單。':'這裡是已提交交易的結尾。兩種讀法得到相同的庫存。'
+  $('#trace').innerHTML='<div class="pairs">'+table('snapshot '+i,rows)+table('committed '+i+' → '+report.through,report.stock)+'</div><p>'+why+'</p>'
+ }
+ point.oninput=update
+ $$('[data-seq]').forEach(btn=>btn.onclick=()=>{point.value=btn.dataset.seq;update()})
+ update()
+}
+
 function renderLab(){
  $('.wrap').innerHTML='<div class="over">HARBOR / 訂單實驗室</div><h1>一張訂單，兩個品項</h1><p class="lead">A 有 5 件、B 有 4 件。先預約 A 的 3 件，再試著預約 B 的 5 件。A 會被扣掉嗎？</p><div class="lab"><div class="fields"><label>B 的需求量<input type="number" id="qty" min="1" max="9" step="1" value="5"></label><button class="btn" data-order="hold">預約 / 重送</button><label>現在時間（秒）<input type="number" id="clock" min="100" max="9999" value="100"></label></div><div class="actions">'+[['confirm','確認'],['cancel','取消'],['expire','逾期釋放'],['clear','重設']].map(([k,s])=>'<button class="btn alt" data-order="'+k+'">'+s+'</button>').join('')+'</div><div id="outcome" aria-live="polite"></div><h3>操作紀錄</h3><ol id="history"></ol></div><div class="reader"><h3>在同一張訂單上試三件事</h3><ol><li>先送出預設數量，再把 B 改成 4。第一次交易整筆回滾，第二次才會建立訂單。</li><li>保持 B 為 4 再送一次，然後改成 2 重送。比較原單重送和識別碼重用的差異。</li><li>假設在第 100 秒建立預約，將時間調到 160，依序按「確認」和「逾期釋放」。重設後，先在第 100 秒預約 B 的 4 件，於第 159 秒確認，再到第 160 秒重複確認。</li></ol><p>這是依 <a href="#m06/src">orders.rs</a> 與 <a href="#m02/src">domain.rs</a> 實作的單筆訂單模型。期限固定 60 秒。建立訂單最晚可選第 9999 秒，建單後能推進到第 10059 秒。時間只能前進。瀏覽器模擬狀態與數量，不連接 SQLite，也不模擬並行鎖或 I/O 故障。離開本頁會重設。要驗證正式程式，請做 <a href="#m06/compare">三語交易實驗</a>。</p></div>'
+ timeline()
  let order=null,now=100
  function show(message){
   $('#clock').max=order?'10059':'9999';$('#clock').min=String(now)
@@ -388,10 +525,10 @@ document.addEventListener('click',e=>{
  switch(btn.dataset.a){
  case 'menu':toggleSide(!document.body.classList.contains('drawer'));break
  case 'theme':state.dark=!state.dark;save();head();$('[data-a=theme]').focus();break
- case 'favorite':state.fav[current]=!state.fav[current];save();btn.setAttribute('aria-pressed',state.fav[current]);btn.title=state.fav[current]?'取消收藏':'收藏本課';btn.setAttribute('aria-label',btn.title);if(persistent)toast(state.fav[current]?'已收藏本課':'已取消收藏');break
+ case 'favorite':state.fav[current]=!state.fav[current];save();btn.setAttribute('aria-pressed',!!state.fav[current]);btn.title=state.fav[current]?'取消收藏':'收藏本課';btn.setAttribute('aria-label',btn.title);if(persistent)toast(state.fav[current]?'已收藏本課':'已取消收藏');break
  case 'search':search();break
  case 'edit':edit();break
- case 'save':state.notes[current]=$('#memo').value.trim();save();closeDialog();if(persistent)toast(state.notes[current]?'筆記已儲存':'筆記已清空');break
+ case 'save':saveMemo();break
  case 'export':{
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([ids.map(k=>state.done[k]||state.notes[k]||state.fav[k]||state.wrong[k]?'## '+books[k[0]]+' '+num(k)+' '+title(k)+' '+(state.done[k]?'已通過':'')+(state.wrong[k]?'待複習':'')+(state.fav[k]?' 收藏':'')+'\n'+(state.notes[k]||'')+'\n':'').filter(Boolean).join('\n')||'尚無學習紀錄'],{type:'text/plain;charset=utf-8'}));a.download='Harbor-notes.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1500);break}
  case 'library':library();break
@@ -412,7 +549,7 @@ document.addEventListener('keydown',e=>{
   else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();$('#hamb').focus()}
  }
  if(e.key==='Escape'&&!$('#modal').open&&document.body.classList.contains('drawer')){toggleSide(false);$('#hamb').focus()}
- if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'&&!$('#modal').open){e.preventDefault();toggleSide(false);search()}
+ if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'&&!$('#modal').open){e.preventDefault();if(document.body.classList.contains('drawer')){toggleSide(false);$('#hamb').focus()}search()}
 })
 window.addEventListener('hashchange',route)
 window.addEventListener('resize',()=>{if(innerWidth>930)toggleSide(false)})
