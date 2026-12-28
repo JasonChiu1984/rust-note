@@ -1,5 +1,7 @@
 # Rust 實戰筆記 · Harbor
 
+**[開啟互動教室](https://jasonchiu1984.github.io/rust-note/)**　｜　[所有權演示](https://jasonchiu1984.github.io/rust-note/#c2/demo)　｜　[三語對照](https://jasonchiu1984.github.io/rust-note/#s01)　｜　[訂單實驗室](https://jasonchiu1984.github.io/rust-note/#lab)
+
 收貨 10 件，預約 3 件，再重送同一張訂單，庫存會剩下 7 件還是 4 件？本教材從 Rust 所有權、錯誤處理與資料型別出發，逐步追到 HTTP 請求、資料庫交易與重送保護。
 
 **[下載原版離線教材](Rust-Offline.zip?raw=true)**　｜　**[查看 Rust 專案原始碼](interactive/harbor/src)**　｜　**[查閱三語語法速查表](interactive/harbor/Syntax.md)**
@@ -15,7 +17,7 @@
 
 ### 維護網站
 
-網站可從子目錄提供服務，使用靜態檔案與雜湊連結。GitHub Pages 的來源選 `main` 和 `/ (root)`。編輯講義或題庫後，從儲存庫根目錄執行下列命令，並將重新產生的 `learn/content.js` 一起提交。建置時使用 Python 3.12。
+網站可從子目錄提供服務，使用靜態檔案與雜湊連結。GitHub Pages 目前從 `gh-pages` 的 `/ (root)` 發布。以 `main` 維護教材，驗收後執行 `git push origin main:gh-pages` 同步發布。編輯講義或題庫後，從儲存庫根目錄執行下列命令，並將重新產生的 `learn/content.js` 一起提交。建置時使用 Python 3.12。
 
 ```sh
 python3 -m pip install lxml==6.1.1 Pygments==2.21.0
