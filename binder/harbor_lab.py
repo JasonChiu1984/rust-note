@@ -1,6 +1,7 @@
 """Jupyter Server extension inside a single reader's disposable Binder pod."""
 
 import asyncio
+import errno
 import os
 import shutil
 import signal
@@ -144,6 +145,22 @@ class Runner(APIHandler):
             result = {"ok": False, "out": "", "err": "執行逾時（150 秒）。"}
         except ValueError as e:
             result = {"ok": False, "out": "", "err": str(e)}
+        except OSError as exc:
+            # copytree can wrap per-file OSErrors in shutil.Error. Never
+            # expose the paths or the contents of those exceptions.
+            full = exc.errno in (errno.ENOSPC, errno.EDQUOT) or (
+                isinstance(exc, shutil.Error)
+                and (
+                    "No space left on device" in str(exc)
+                    or "Disk quota exceeded" in str(exc)
+                )
+            )
+            message = (
+                "教室暫存空間不足。請下載草稿，重新整理網頁以建立新教室。"
+                if full
+                else "無法啟動編譯器，請重新連線。"
+            )
+            result = {"ok": False, "out": "", "err": message}
         except Exception:  # noqa: BLE001 - never expose server exceptions to a browser
             result = {"ok": False, "out": "", "err": "無法啟動編譯器，請重新連線。"}
         self.finish(result)
