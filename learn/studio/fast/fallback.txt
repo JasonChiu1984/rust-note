@@ -1,0 +1,10 @@
+正式站 https://jasonchiu1984.github.io/rust-note/ Studio.open('m07') 已部署 #usePlay，預設隱藏。Chromium 僅攔截 **/build/gh/**，回覆 HTTP 503。
+c42 2i2c.mybinder.org → gesis.mybinder.org 教室啟動失敗。HTTP 503。尚未送出程式。 Binder · 1.2 秒 實測 1.42s；點 #usePlay → Rust Playground · 階段 2/3 · 1 ms → Rust Playground · 5.9 秒 實測 6.11s 執行成功
+c42 PASS 啟動前與切換節點時隱藏，兩節點失敗後才顯示。點擊前 0 POST，點擊後取消勾選 Binder、隱藏按鈕並重新計時。POST https://play.rust-lang.org/execute ×1 HTTP 200，原始碼相符，9/9 測試核名通過。
+m07 2i2c.mybinder.org → gesis.mybinder.org 教室啟動失敗。HTTP 503。尚未送出程式。 Binder · 1.1 秒 實測 1.48s；點 #usePlay → Rust Playground · 階段 2/3 · 5 ms → Rust Playground · 5.7 秒 實測 6.12s 執行成功
+m07 PASS 啟動前與切換節點時隱藏，兩節點失敗後才顯示。點擊前 0 POST，點擊後取消勾選 Binder、隱藏按鈕並重新計時。POST https://play.rust-lang.org/execute ×1 HTTP 200，原始碼相符，9/9 測試核名通過。
+m11 2i2c.mybinder.org → gesis.mybinder.org 教室啟動失敗。HTTP 503。尚未送出程式。 Binder · 1.0 秒 實測 1.41s；點 #usePlay → Rust Playground · 階段 2/3 · 1 ms → Rust Playground · 5.6 秒 實測 6.06s 執行成功
+m11 PASS 啟動前與切換節點時隱藏，兩節點失敗後才顯示。點擊前 0 POST，點擊後取消勾選 Binder、隱藏按鈕並重新計時。POST https://play.rust-lang.org/execute ×1 HTTP 200，原始碼相符，9/9 測試核名通過。
+m12 2i2c.mybinder.org → gesis.mybinder.org 教室啟動失敗。HTTP 503。尚未送出程式。 Binder · 1.1 秒 實測 1.41s；點 #usePlay → Rust Playground · 階段 2/3 · 0 ms → Rust Playground · 5.7 秒 實測 6.12s 執行成功
+m12 PASS 啟動前與切換節點時隱藏，兩節點失敗後才顯示。點擊前 0 POST，點擊後取消勾選 Binder、隱藏按鈕並重新計時。POST https://play.rust-lang.org/execute ×1 HTTP 200，原始碼相符，9/9 測試核名通過。
+通過 4/4，正式 Rust Playground 執行 36/36 測試。Binder 啟動請求全攔截，未實際建置。 ['audit_compares_documents_too', 'boundary_insert_failure_rolls_back', 'explicit_upgrade_preserves_old_head', 'migration_failure_keeps_v1', 'mixed_payload_race', 'reader_blocks_commit_then_retry_succeeds', 'restore_v1_after_trial_upgrade', 'rows_and_commits', 'sweep_is_one_transaction']

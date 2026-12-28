@@ -2,6 +2,8 @@
 
 [互動教室](https://jasonchiu1984.github.io/rust-note/) ｜ [操作步驟](README.md) ｜ [各題秒數](timings.csv) ｜ [完整專案的執行器](https://github.com/JasonChiu1984/rust-note/tree/dd07807bc2cbaad94b01fb48954fa0497db1f970/binder)
 
+> 本頁記錄上一輪 263 題的計時環境。請參閱[後續 97 題加速與 Binder 複測](fast/REPORT.md)，了解目前版本。
+
 ## 等待時間怎麼看
 
 同一個「執行」按鈕背後有不同的等待成本。以 [Modbus TCP](https://jasonchiu1984.github.io/rust-note/#field/l04) 為例，建立編譯映像、啟動一間個人教室、送出工作是三件事。

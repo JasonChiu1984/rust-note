@@ -8,7 +8,8 @@
 
 | 情境 | 執行位置 | 注意事項 |
 |---|---|---|
-| Python 單檔 | 瀏覽器內的 Pyodide 0.27.7 | 第一次需從 jsDelivr 載入 WebAssembly。每次重建獨立 Worker，讀取虛擬檔案。頂層 asyncio.run 轉交瀏覽器事件迴圈。 |
+| Python 單檔 | 瀏覽器內的 Pyodide 0.27.7 | 第一次需從 jsDelivr 載入 WebAssembly。14 題使用原始程式及預設輸入時，可重用隔離環境 60 秒。修改後會使用獨立 Worker。頂層 asyncio.run 轉交瀏覽器事件迴圈。 |
+| 勾選「原版在本機執行」 | 瀏覽器內的 WebAssembly | 50 個 Rust 與 SQL 範例和 29 個 Go 範例。可換輸入或參數。修改程式、取消勾選或載入失敗後，按執行會使用下列 Playground。 |
 | Go 單檔 | play.golang.org | 標準輸入和參數由啟動函式準備。第 50、51 組執行真正的 Go 測試。 |
 | Rust 單檔與部分整合測試 | play.rust-lang.org，stable，edition 2024 | 程式會附上必要的原始模組、SQL、測資。平台套件版本可能比 Cargo.lock 新。 |
 | 需要 CGO、Axum、外部程序或本機 TCP | [Binder](https://mybinder.org/) 單人臨時環境 | 在教材內按「執行」即可。首次建置可能需要幾分鐘，服務額滿時請稍後重試。 |
@@ -22,7 +23,9 @@
 3. 單檔環境連線失敗時，可以按「改用 Binder 執行」。這會把編輯區、參數和輸入送到公開服務，Python 也會從瀏覽器切換為原生 Python。完整的 Rust 專案可能跑更多測試。重新按一般「執行」會回到原本的服務。
 4. 如果顯示「執行失敗」及編譯訊息，先看「如何排查」。語法、斷言和程式本身逾時都不會觸發自動重跑。若停止確認未送達，請留意原工作可能仍在執行。
 
-[執行時間、重試上限與測試方法](PERFORMANCE.md)
+[97 題加速前後比較、驗證紀錄與評分](fast/REPORT.md) ｜ [前一輪全站計時與重試上限](PERFORMANCE.md)
+
+在 [SQLite 完整性測試](https://jasonchiu1984.github.io/rust-note/#m12/src) 等四個入口，預設使用 Rust Playground。若要反覆驗證檔案鎖及八執行緒競爭，按「先啟動教室」或勾選「使用 Binder 執行 9 項測試」。教室可在這個分頁共用。如果啟動失敗，按「改送至 Rust Playground 執行」即可切換。
 
 ## 用完整專案做一次實驗
 
