@@ -4,6 +4,7 @@ const Studio = (() => {
   const privateHost = document.documentElement.dataset.private === 'true'
   const names = { py: 'Python', rs: 'Rust', go: 'Go', sql: 'SQL', toml: 'TOML', sh: 'Shell' }
   const cache = new Map()
+  let preferNative = false
   const storage = 'harbor-draft-'
   let password = '',
     editor,
@@ -309,30 +310,45 @@ const Studio = (() => {
     const local = privateHost && !v.field
     const cloud = v.cloud && !local
     const python = v.lang === 'py'
-    const engine = local
-      ? '個人容器'
-      : cloud
-        ? '完整專案 · Binder'
-        : python
-          ? 'Python · Pyodide'
-          : v.lang === 'go'
-            ? 'Go Playground'
-            : 'Rust Playground'
+    const fast = !local && LessonSpeed.wasm(key)
+    const native = !local && LessonSpeed.kind(key) === 'native'
+    const reusable = !local && LessonSpeed.kind(key) === 'python'
+    const engine = fast
+      ? names[v.lang] + ' · WebAssembly / Playground'
+      : native
+        ? 'Rust · 完整性測試'
+        : local
+          ? '個人容器'
+          : cloud
+            ? '完整專案 · Binder'
+            : python
+              ? 'Python · Pyodide'
+              : v.lang === 'go'
+                ? 'Go Playground'
+                : 'Rust Playground'
     const switching = m.open
     const d = load(key)
     const k = key.slice(0, 3)
     const siblings = ['py', 'go', 'rs', 'net'].map((s) => k + s).filter((s) => items[s])
     const status = () => $('#runStatus')
     const label = v.tests ? '執行測試' : '執行'
-    const notice = cloud
-      ? '免安裝。按「執行」會將程式與輸入送至公開服務 mybinder.org 的臨時環境。請勿填入機密或執行不可信的程式。首次啟動可能需數分鐘。可先啟動教室，準備期間能繼續編輯，不會送出程式。'
-      : local
-        ? '只在你的私人容器執行。請勿執行他人提供、未經確認的程式。'
-        : python
-          ? '在瀏覽器的隔離區執行。首次下載 Python 需要幾秒鐘。'
-          : '按下執行會將目前的程式與輸入傳送至 ' +
-            (v.lang === 'go' ? 'play.golang.org' : 'play.rust-lang.org') +
-            '。請勿填入密碼或私人資料。'
+    const notice = fast
+      ? '原始程式由瀏覽器執行，輸入和參數可修改。改動程式、關閉加速或載入失敗時，按執行會送至 ' +
+        (v.lang === 'go' ? 'play.golang.org' : 'play.rust-lang.org') +
+        '。請勿填入機密。'
+      : native
+        ? '預設送至 play.rust-lang.org。選用 Binder 可在預熱教室執行同一組檔案鎖與多執行緒測試。請勿填入私人資料。'
+        : reusable
+          ? '在瀏覽器執行。原版搭配預設輸入可沿用已載入的 Python 環境 60 秒。自行修改會使用獨立環境。'
+          : cloud
+            ? '免安裝。按「執行」會將程式與輸入送至公開服務 mybinder.org 的臨時環境。請勿填入機密或執行不可信的程式。首次啟動可能需數分鐘。可先啟動教室，準備期間能繼續編輯，不會送出程式。'
+            : local
+              ? '只在你的私人容器執行。請勿執行他人提供、未經確認的程式。'
+              : python
+                ? '在瀏覽器的隔離區執行。首次下載 Python 需要幾秒鐘。'
+                : '按下執行會將目前的程式與輸入傳送至 ' +
+                  (v.lang === 'go' ? 'play.golang.org' : 'play.rust-lang.org') +
+                  '。請勿填入密碼或私人資料。'
     const special =
       !local &&
       !cloud &&
@@ -395,11 +411,16 @@ const Studio = (() => {
         ? '<label for="pair">個人環境配對碼</label><input id="pair" type="password" autocomplete="off" placeholder="見啟動時的終端機">'
         : '') +
       (cloud ? '<p class="engineNote">' + esc(v.cloud) + '</p>' : '') +
+      (fast
+        ? '<label class="boost"><input type="checkbox" id="preferWasm" checked> 原版在本機執行</label>'
+        : native
+          ? '<label class="boost"><input type="checkbox" id="preferNative"> 使用 Binder 執行 9 項測試</label>'
+          : '') +
       '<div class="runrow"><button class="btn" id="execute" aria-keyshortcuts="Control+Enter Meta+Enter">' +
       I('play', 16) +
       label +
       '</button><button id="stopRun" class="btn alt" disabled>停止</button><small>Ctrl / ⌘ ↵</small></div>' +
-      (cloud ? '<button id="warm" class="btn alt">先啟動教室</button>' : '') +
+      (cloud || native ? '<button id="warm" class="btn alt">先啟動教室</button>' : '') +
       '<div class="runMeter" hidden><progress id="runProgress" max="3" value="1" aria-label="執行階段"></progress><small id="runTime"></small></div>' +
       '<div class="verdict" role="status" id="runStatus">尚未執行</div>' +
       (!local && !cloud
@@ -419,14 +440,28 @@ const Studio = (() => {
     let active = true,
       attempt = 0
     let initial = d.code ?? v.code
-    let warming, tick, started, usingCloud, stage
+    let warming,
+      tick,
+      started,
+      usingCloud,
+      stage,
+      sourceLabel = ''
+    const useWasm = $('#preferWasm'),
+      useNative = $('#preferNative')
+    if (useNative) {
+      useNative.checked = preferNative
+      useNative.onchange = () => {
+        preferNative = useNative.checked
+      }
+    }
+    if (fast && initial === v.code) LessonSpeed.warm(key)
     const meter = $('.runMeter'),
       clock = $('#runTime'),
       bar = $('#runProgress')
     const warmButton = $('#warm')
     const fallback = $('#fallback')
     const browserPython = python && !cloud && !local
-    if (browserPython) BrowserPython.warm()
+    if (browserPython) BrowserPython.warm(key)
     if (!local && !cloud && !python)
       RunIO.preconnect(v.lang === 'go' ? 'https://play.golang.org' : 'https://play.rust-lang.org')
     let freshness
@@ -440,19 +475,20 @@ const Studio = (() => {
         inform('教室已閒置。可先確認連線，或直接執行。')
     }
     if (warmButton) {
+      HarborOnline.connect()
       window.addEventListener('focus', checkFreshness)
       checkFreshness()
     }
-    if (warmButton && HarborOnline.connected()) {
+    if (warmButton && HarborOnline.connected() && (cloud || useNative?.checked)) {
       warmButton.hidden = true
       inform('教室已就緒，可直接執行。')
     }
     function updateTime() {
+      const spent = performance.now() - started
       clock.textContent =
-        (usingCloud ? 'Binder · ' : '') +
+        (usingCloud ? 'Binder · ' : sourceLabel + ' · ') +
         (bar.hidden ? '' : '階段 ' + stage + '/3 · ') +
-        ((performance.now() - started) / 1000).toFixed(1) +
-        ' 秒'
+        (spent < 1000 ? Math.ceil(spent) + ' ms' : (spent / 1000).toFixed(1) + ' 秒')
     }
     function meterStart() {
       started = performance.now()
@@ -501,7 +537,7 @@ const Studio = (() => {
         warming.edited = true
         inform('已修改，請重新按執行。' + warming.phase)
       } else if (job) cancel()
-      if (browserPython && !job) BrowserPython.warm()
+      if (browserPython && !job) BrowserPython.warm(Object.keys(data).length ? undefined : key)
       if ($('#terminal')?.childElementCount) inform('已修改，以下為上次結果。')
     }
     if (v.cases) {
@@ -572,6 +608,8 @@ const Studio = (() => {
     }
     function buttons(running) {
       $('#execute').disabled = running
+      if (useWasm) useWasm.disabled = running
+      if (useNative) useNative.disabled = running || !!warming
       $('#stopRun').disabled = !running && !warming
       if (warmButton) warmButton.hidden = running || !!warming || HarborOnline.connected()
       if (!running) checkFreshness()
@@ -586,6 +624,7 @@ const Studio = (() => {
         if (job || warming) return
         const ctrl = new AbortController()
         usingCloud = true
+        if (useNative) preferNative = useNative.checked = true
         meterStart()
         const pending = HarborOnline.prepare(ctrl.signal, (msg) => {
           if (active && warming?.ctrl === ctrl) {
@@ -697,7 +736,10 @@ const Studio = (() => {
     }
     async function run(backup = false) {
       if (job) return
-      usingCloud = !!cloud || backup
+      usingCloud = !!cloud || backup || !!useNative?.checked
+      const useLocal = useWasm?.checked && editor.read() === v.code
+      const service = v.lang === 'go' ? 'Go Playground' : 'Rust Playground'
+      sourceLabel = local ? '私人容器' : python ? 'Pyodide' : useLocal ? 'WebAssembly' : service
       if (local && !password) {
         inform('請輸入終端機的配對碼。', 'bad')
         $('#pair').focus()
@@ -779,6 +821,14 @@ const Studio = (() => {
             },
             report,
           )
+        } else if (useLocal) {
+          try {
+            result = await LessonSpeed.run(request, signal, report)
+          } catch {
+            signal.throwIfAborted()
+            sourceLabel = service + '（備援）'
+            result = await Playground.remote(request, signal, report)
+          }
         } else result = await Playground.remote(request, signal, report)
         if (job === ctrl) {
           stage = bar.value = 3
@@ -787,7 +837,7 @@ const Studio = (() => {
           if (browserPython && !backup) {
             // Skip speculative startup if the learner immediately leaves the lesson.
             setTimeout(() => {
-              if (active && !job && attempt === serial) BrowserPython.warm()
+              if (active && !job && attempt === serial) BrowserPython.warm(key)
             }, 200)
           }
         }
@@ -877,6 +927,19 @@ const Studio = (() => {
     button.innerHTML = I('play', 15) + '編輯執行'
     button.onclick = () => open(k)
     bar.prepend(button)
+    if (!privateHost) {
+      const prepare = () => {
+        if (LessonSpeed.kind(k) === 'python') BrowserPython.warm(k)
+        else if (LessonSpeed.wasm(k)) LessonSpeed.warm(k)
+        else if (file.cloud || LessonSpeed.kind(k) === 'native') HarborOnline.connect()
+      }
+      button.addEventListener('pointerenter', prepare, { once: true })
+      button.addEventListener('focus', prepare, { once: true })
+      if (LessonSpeed.wasm(k) || LessonSpeed.kind(k) === 'python')
+        setTimeout(() => {
+          if (button.isConnected) prepare()
+        }, 80)
+    }
   }
   return { attach, open, stash, load }
 })()

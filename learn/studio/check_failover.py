@@ -40,6 +40,8 @@ def exercise(p):
         "s01rs",
     ]:
         launch(p, k)
+        if p.locator("#preferWasm").count():
+            p.uncheck("#preferWasm")
         previous = p.evaluate("calls.length")
         p.click("#execute")
         p.wait_for_selector("#useBinder", timeout=60000)

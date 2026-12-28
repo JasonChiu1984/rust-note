@@ -410,3 +410,18 @@
 #warm, #fallback { margin-bottom: 12px; }
 #warm[hidden], #runProgress[hidden] { display:none; }
 #fallback { padding: 12px; background: var(--soft); font-size: 14px; }
+.runbox .boost {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 14px;
+  min-height: 40px;
+}
+.runbox .boost input {
+  margin: 0;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--green);
+}
+.runMeter { flex-wrap: wrap; }

@@ -2,7 +2,7 @@
 // A launch token belongs to one disposable Binder server. Never put it in a
 // query string, a draft, an error message, or a shared site configuration.
 const HarborOnline = (() => {
-  const revision = 'dd07807bc2cbaad94b01fb48954fa0497db1f970'
+  const revision = '3c5269514fecd2e87a1e339da89291677afaae87'
   const build = '/build/gh/JasonChiu1984/rust-note/' + revision
   const phases = {
     waiting: '等待 Binder 分配資源',
@@ -126,7 +126,7 @@ const HarborOnline = (() => {
           n.toString(16).padStart(2, '0'),
         ).join('')
         send = (method, cancel) =>
-          fetch(base + 'api/harbor/' + id + (method === 'GET' ? '?wait=1' : ''), {
+          fetch(base + 'api/harbor/' + id + (method !== 'DELETE' ? '?wait=1' : ''), {
             ...options,
             method,
             signal: cancel,
@@ -137,8 +137,22 @@ const HarborOnline = (() => {
         report('教室已就緒 · 正在送出程式', 2)
         pending = true
         try {
-          const response = await RunIO.deadline(signal, 12000, (s) => send('POST', s))
-          if (response.ok) break
+          const response = await RunIO.deadline(signal, 12000, async (s) => {
+            const res = await send('POST', s)
+            if (res.ok) {
+              report(request.key.endsWith('net') ? '正在讀取模擬站資料' : '正在執行 Harbor 專案', 2)
+              return { ok: true, body: await res.json().catch(() => null) }
+            }
+            return res
+          })
+          if (response.ok) {
+            if (typeof response.body?.ok === 'boolean') {
+              pending = false
+              current.last = Date.now()
+              return response.body
+            }
+            break
+          }
           if ([401, 403, 404, 410].includes(response.status)) {
             pending = false
             session = undefined
@@ -205,5 +219,8 @@ const HarborOnline = (() => {
     }
   }
   const freshFor = () => (session ? Math.max(0, 60000 - (Date.now() - session.last)) : 0)
-  return { execute, prepare, freshFor, connected: () => freshFor() > 0 }
+  function connect() {
+    if (!session && !navigator.connection?.saveData) RunIO.preconnect('https://' + hubs[nextHub])
+  }
+  return { execute, prepare, freshFor, connect, connected: () => freshFor() > 0 }
 })()

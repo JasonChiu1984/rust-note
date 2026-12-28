@@ -1,8 +1,10 @@
-// A fresh opaque-origin frame owns each worker. Python (including "import js")
+// Edited buffers always use a disposable opaque-origin frame. Python (including "import js")
 // cannot access the classroom window, its origin's cookies or saved notes.
 const BrowserPython = (() => {
   const cdns = ['cdn', 'fastly'].map((host) => 'https://' + host + '.jsdelivr.net/pyodide/v0.27.7/full/')
-  let spare,
+  let clean,
+    idle,
+    spare,
     expiry,
     cache,
     preferred = 0
@@ -49,7 +51,10 @@ const BrowserPython = (() => {
       }
       const py = await loadPyodide({ indexURL: base })
       self.fetch = network
-      onmessage = async ({ data: { path, input, arg, source, files, driver } }) => {
+      const home = py.runPython(
+        'import sys; (sys.stdin,sys.stdout,sys.stderr,sys.argv,sys.modules.get("__main__"))',
+      )
+      onmessage = async ({ data: { path, input, arg, source, files, driver, pristine } }) => {
         try {
           if (/\bsqlite3\b/.test(source)) await py.loadPackage('sqlite3')
           const fs = py.FS
@@ -61,6 +66,13 @@ const BrowserPython = (() => {
           py.globals.set('_job', JSON.stringify({ path, input, arg, source }))
           postMessage({ ready: true })
           const result = await py.runPythonAsync(driver)
+          if (pristine) {
+            py.globals.set('_home', home)
+            py.runPython(
+              'sys.stdin,sys.stdout,sys.stderr,sys.argv,sys.modules["__main__"]=_home\nlinecache.clearcache()\ndel _mod,_src,_code,_tree,_p,_job,_task,_out,_err',
+            )
+            fs.unlink(path)
+          }
           postMessage(JSON.parse(result))
         } catch (e) {
           postMessage({ error: String(e) })
@@ -206,10 +218,21 @@ const BrowserPython = (() => {
             if (loaded) send()
           })
           if (result.failure) throw result.failure
+          if (job.pristine && !signal.aborted && result.ok) {
+            started = false
+            send = finish = notify = null
+            clean = this
+            idle = setTimeout(() => {
+              if (clean === this) {
+                clean = null
+                dispose()
+              }
+            }, 60000)
+          }
           return result
         } finally {
           signal.removeEventListener('abort', abort)
-          dispose()
+          if (clean !== this) dispose()
         }
       },
     }
@@ -219,15 +242,25 @@ const BrowserPython = (() => {
     spare?.dispose()
     spare = null
   }
-  function warm() {
+  function warm(key) {
+    if (clean && LessonSpeed.kind(key) === 'python') return
     if (!spare && !navigator.connection?.saveData) {
       spare = create(cdns[preferred])
       expiry = setTimeout(release, 60000)
     }
   }
-  function run(job, signal, ready, report) {
+  async function run(job, signal, ready, report) {
     const entry = studioCatalog.items[job.key]
+    // These 14 reviewed sources use only local, default lesson data.
+    // Neither custom input nor edits may enter the reusable interpreter.
+    const pristine =
+      LessonSpeed.kind(job.key) === 'python' &&
+      job.stdin === entry.input &&
+      job.arg === undefined &&
+      (await LessonSpeed.matches(job.key, job.code))
+    signal.throwIfAborted()
     const payload = {
+      pristine,
       driver,
       path: entry.path.split('/').pop(),
       input: job.stdin || '',
@@ -244,9 +277,16 @@ const BrowserPython = (() => {
     const first = preferred
     return RunIO.retry(signal, report, '切換 Python 下載節點', (i) => {
       report(i ? '正在從備援節點載入 Python' : '正在準備 Python 隔離區', 1)
-      const instance = spare || create(cdns[(first + i) % cdns.length])
-      clearTimeout(expiry)
-      spare = null
+      let instance
+      if (pristine && clean) {
+        instance = clean
+        clean = null
+        clearTimeout(idle)
+      } else {
+        instance = spare || create(cdns[(first + i) % cdns.length])
+        clearTimeout(expiry)
+        spare = null
+      }
       return instance.run(payload, signal, ready).catch((error) => {
         if (!signal.aborted) release()
         throw error

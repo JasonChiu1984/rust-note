@@ -1,0 +1,23 @@
+[package]
+name = "harbor"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+scraper = "0.24"
+url = "2"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = {version = "0.37", features = ["bundled", "wasm32-wasi-vfs"]}
+tempfile = "3"
+tokio = {version = "1",features=["sync","macros","rt"]}
+
+[profile.release]
+opt-level = "s"
+overflow-checks = true
+debug-assertions = true
+strip = true
