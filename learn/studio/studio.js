@@ -397,10 +397,11 @@ const Studio = (() => {
       '</button><button id="stopRun" class="btn alt" disabled>停止</button><small>Ctrl / ⌘ ↵</small></div>' +
       (cloud ? '<button id="warm" class="btn alt">先啟動教室</button>' : '') +
       '<div class="runMeter" hidden><progress id="runProgress" max="3" value="1" aria-label="執行階段"></progress><small id="runTime"></small></div>' +
+      '<div class="verdict" role="status" id="runStatus">尚未執行</div>' +
       (!local && !cloud
         ? '<div id="fallback" hidden><p>可改送程式與輸入至 mybinder.org，在臨時教室執行完整專案。首次啟動可能需要數分鐘，測試數和套件版本可能不同。請勿送出機密。</p><button class="btn alt" id="useBinder">改用 Binder 執行</button></div>'
         : '') +
-      '<div class="verdict" role="status" id="runStatus">尚未執行</div><div id="terminal"></div>' +
+      '<div id="terminal"></div>' +
       (local
         ? ''
         : '<details class="privateGuide"><summary>選用個人環境</summary><p>使用你自己的 GitHub Codespace 或本機 Docker。Codespaces 需登入，可能使用帳戶額度。保持連接埠私人。</p><a href="https://codespaces.new/JasonChiu1984/rust-note?quickstart=1" target="_blank" rel="noopener noreferrer">開啟 GitHub Codespaces ↗</a><ol><li>在儲存庫終端機執行 <code>sh learn/studio/start.sh</code>，首次建置需數分鐘。</li><li>開啟終端機印出的私人網址，接上 <code>' +
@@ -424,6 +425,20 @@ const Studio = (() => {
     if (browserPython) BrowserPython.warm()
     if (!local && !cloud && !python)
       RunIO.preconnect(v.lang === 'go' ? 'https://play.golang.org' : 'https://play.rust-lang.org')
+    let freshness
+    function checkFreshness() {
+      clearTimeout(freshness)
+      if (!active || !warmButton || job || warming) return
+      const remaining = HarborOnline.freshFor()
+      warmButton.hidden = remaining > 0
+      if (remaining) freshness = setTimeout(checkFreshness, remaining)
+      else if (status()?.textContent.startsWith('教室已就緒'))
+        inform('教室已閒置。可先確認連線，或直接執行。')
+    }
+    if (warmButton) {
+      window.addEventListener('focus', checkFreshness)
+      checkFreshness()
+    }
     if (warmButton && HarborOnline.connected()) {
       warmButton.hidden = true
       inform('教室已就緒，可直接執行。')
@@ -479,8 +494,10 @@ const Studio = (() => {
         stop()
         buttons(false)
         $('#terminal').setAttribute('aria-busy', 'false')
+        warming.edited = true
         inform('已修改，請重新按執行。' + warming.phase)
       } else if (job) cancel()
+      if (browserPython && !job) BrowserPython.warm()
       if ($('#terminal')?.childElementCount) inform('已修改，以下為上次結果。')
     }
     if (v.cases) {
@@ -553,6 +570,7 @@ const Studio = (() => {
       $('#execute').disabled = running
       $('#stopRun').disabled = !running && !warming
       if (warmButton) warmButton.hidden = running || !!warming || HarborOnline.connected()
+      if (!running) checkFreshness()
       if (fallback && running) fallback.hidden = true
     }
     function abortWarm() {
@@ -568,7 +586,7 @@ const Studio = (() => {
         const pending = HarborOnline.prepare(ctrl.signal, (msg) => {
           if (active && warming?.ctrl === ctrl) {
             warming.phase = msg
-            inform(msg)
+            inform(job ? msg + ' · 就緒後執行' : warming.edited ? '已修改，請重新按執行。' + msg : msg)
           }
         })
         warming = { ctrl, pending, phase: '正在啟動 Binder 教室' }
@@ -598,13 +616,15 @@ const Studio = (() => {
       meterEnd()
       if (onlyWarm) {
         buttons(false)
-        inform('已停止啟動教室。')
+        inform('已停止啟動教室，程式尚未送出。')
         return
       }
       buttons(false)
       inform(
         usingCloud
-          ? '已停止等待。若工作已送出，會嘗試通知 Binder 停止。'
+          ? stage === 1
+            ? '已停止啟動教室，程式尚未送出。'
+            : '已停止等待。正在通知 Binder 停止工作。'
           : local || !python
             ? '已停止等待。遠端工作可能繼續至期限。'
             : '已停止執行。',
@@ -703,7 +723,9 @@ const Studio = (() => {
         inform(
           usingCloud
             ? 'Binder 等待逾時。請確認網路，稍後再次執行。'
-            : '等待逾時。請檢查網路、迴圈和通道，再重新執行。',
+            : browserPython && stage === 2
+              ? 'Python 執行超過 12 秒，已停止。請檢查迴圈終止條件，縮小輸入後再執行。'
+              : '等待逾時。請檢查網路、迴圈和通道，再重新執行。',
           'bad',
         )
       }
@@ -762,7 +784,12 @@ const Studio = (() => {
         if (job === ctrl) {
           report('正在整理結果', 3)
           show(result)
-          if (browserPython && !backup) BrowserPython.warm()
+          if (browserPython && !backup) {
+            // Skip speculative startup if the learner immediately leaves the lesson.
+            setTimeout(() => {
+              if (active && !job && attempt === serial) BrowserPython.warm()
+            }, 200)
+          }
         }
       } catch (e) {
         if (job === ctrl) {
@@ -777,8 +804,21 @@ const Studio = (() => {
               : /Failed to fetch|NetworkError|Load failed/i.test(reason)
                 ? '無法連上執行服務。請確認網路與瀏覽器連線設定，稍後再試。'
                 : '無法完成執行。' + reason
-          inform(tip, 'bad')
+          const advice = e.retries
+            ? ' 已重試 ' +
+              e.retries +
+              ' 次。' +
+              (usingCloud ? '請稍後再連線。' : '請稍後再試，或改用下方的 Binder。')
+            : ''
+          const stopInfo =
+            typeof e.confirmed === 'boolean'
+              ? ' 未取得原工作結果，未重送程式。' +
+                (e.confirmed ? 'Binder 已確認工作停止。' : '未收到停止確認，原工作可能仍在執行。')
+              : ''
+          inform(tip + advice + stopInfo, 'bad')
           if (fallback && !usingCloud) fallback.hidden = false
+          if (innerWidth < 820)
+            (fallback && !fallback.hidden ? fallback : status()).scrollIntoView({ block: 'nearest' })
         }
       } finally {
         clearTimeout(timeout)
@@ -796,12 +836,14 @@ const Studio = (() => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.isComposing) {
         e.preventDefault()
         e.stopPropagation()
-        run()
+        if (!e.repeat) run()
       }
     }
     m.addEventListener('keydown', shortcut, true)
     closing = () => {
       active = false
+      clearTimeout(freshness)
+      window.removeEventListener('focus', checkFreshness)
       clearInterval(tick)
       if (browserPython) BrowserPython.release()
       abortWarm()

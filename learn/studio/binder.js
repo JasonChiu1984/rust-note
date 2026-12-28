@@ -43,14 +43,14 @@ const HarborOnline = (() => {
       headers: { Accept: 'text/event-stream' },
     })
     if (!response.ok) throw RunIO.http(response)
-    if (!response.body) throw Error('瀏覽器無法接收 Binder 啟動進度。')
+    if (!response.body) throw RunIO.transient('瀏覽器無法接收 Binder 啟動進度。')
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
-    let buffer = ''
+    let buffer = '',
+      previous = ''
     try {
       for (;;) {
         const { value, done } = await reader.read()
-        reset()
         buffer += decoder.decode(value, { stream: !done })
         const lines = buffer.split(/\r?\n/)
         buffer = done ? '' : lines.pop()
@@ -62,10 +62,16 @@ const HarborOnline = (() => {
           } catch {
             continue
           }
-          const phase = String(event.phase).toLowerCase()
+          if (typeof event?.phase !== 'string') continue
+          const phase = event.phase.toLowerCase()
           if (phase === 'ready') return sessionInfo(event)
           if (phase === 'failed') throw RunIO.transient('Binder 額滿或建置失敗')
-          if (Object.hasOwn(phases, phase)) report(phases[phase])
+          if (Object.hasOwn(phases, phase) && phase !== previous) {
+            // Heartbeats and repeated wait messages cannot extend the deadline.
+            previous = phase
+            reset(phase === 'building' || phase === 'pushing' ? 300000 : 90000)
+            report(phases[phase])
+          }
         }
         if (done) throw RunIO.transient('Binder 啟動連線中斷')
       }
@@ -99,7 +105,10 @@ const HarborOnline = (() => {
       session = await RunIO.retry(signal, report, '切換 Binder 節點', async () => {
         const hub = hubs[nextHub]
         nextHub = 1 - nextHub
-        return RunIO.deadline(signal, 90000, (s, reset) => launch(s, report, reset, hub))
+        // Even apparently valid but cycling phases have a hard per-hub budget.
+        return RunIO.deadline(signal, 345000, (attempt) =>
+          RunIO.deadline(attempt, 90000, (s, reset) => launch(s, report, reset, hub)),
+        )
       })
     }
     signal.throwIfAborted()
@@ -137,12 +146,16 @@ const HarborOnline = (() => {
               report('教室已回收，正在重新啟動', 1)
               continue
             }
+            throw Error(
+              '重新啟動後仍無法使用教室（HTTP ' + response.status + '）。程式未送達執行器，請稍後再試。',
+            )
           }
+          if ([400, 409, 413, 429].includes(response.status)) pending = false
           if (response.status === 409) throw Error('上一個工作還在結束中，請稍候再按執行。')
           throw RunIO.http(response)
         } catch (e) {
           signal.throwIfAborted()
-          if (!e.retryable) throw e
+          if (!pending || !e.retryable) throw e
           // A lost acknowledgement is not permission to enqueue again.
           report('送出後未收到確認，正在查詢原工作', 2)
           await RunIO.pause(signal, Math.min(12000, e.delay || 500))
@@ -186,11 +199,11 @@ const HarborOnline = (() => {
           /* Connection may have been lost. */
         }
         if (signal.aborted) stopped?.(confirmed)
-        else if (e.retryable || [401, 403, 404, 410].includes(e.status))
-          throw Error('未取得原工作結果（' + e.message + '），未重送程式。請確認連線後再執行。')
+        else throw Object.assign(Error(e.message), { confirmed, delay: e.delay, retries: e.retries })
       }
       throw e
     }
   }
-  return { execute, prepare, connected: () => !!session && Date.now() - session.last < 60000 }
+  const freshFor = () => (session ? Math.max(0, 60000 - (Date.now() - session.last)) : 0)
+  return { execute, prepare, freshFor, connected: () => freshFor() > 0 }
 })()

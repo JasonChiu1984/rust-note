@@ -36,9 +36,9 @@ const RunIO = (() => {
     const cancel = () => ctrl.abort(signal.reason)
     signal.addEventListener('abort', cancel, { once: true })
     let id
-    const reset = () => {
+    const reset = (wait = ms) => {
       clearTimeout(id)
-      id = setTimeout(() => ctrl.abort(transient('連線逾時')), ms)
+      id = setTimeout(() => ctrl.abort(transient('連線逾時')), wait)
     }
     reset()
     try {
@@ -65,6 +65,7 @@ const RunIO = (() => {
         return await action(i)
       } catch (e) {
         signal.throwIfAborted()
+        if (i > 0 && e.retryable) e.retries = i
         if (!e.retryable || i >= limit || e.delay > 12000 || !navigator.onLine) throw e
         const delay = Math.max(e.delay || 0, 1000 * 2 ** i + Math.random() * 250)
         report(

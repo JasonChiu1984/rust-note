@@ -2,7 +2,10 @@
 // cannot access the classroom window, its origin's cookies or saved notes.
 const BrowserPython = (() => {
   const cdns = ['cdn', 'fastly'].map((host) => 'https://' + host + '.jsdelivr.net/pyodide/v0.27.7/full/')
-  let spare, expiry, cache
+  let spare,
+    expiry,
+    cache,
+    preferred = 0
   // Cache only immutable runtime bytes, never an interpreter, input or answer.
   async function assets(base, signal) {
     if (cache?.base === base) return cache.files
@@ -138,7 +141,7 @@ const BrowserPython = (() => {
       finish,
       notify,
       failure
-    let timer = setTimeout(() => failed('載入 Python 逾時'), 25000)
+    let timer = setTimeout(() => failed('載入 Python 逾時'), 19000)
     const loading = new AbortController()
     function dispose() {
       loading.abort()
@@ -157,6 +160,7 @@ const BrowserPython = (() => {
       if (e.data.error) return failed(started ? String(e.data.error) : '無法載入 Python 或套件')
       if (e.data.loaded && !loaded) {
         loaded = true
+        preferred = cdns.indexOf(base)
         clearTimeout(timer)
         send?.()
       } else if (e.data.ready && !started) {
@@ -183,14 +187,20 @@ const BrowserPython = (() => {
       async run(job, signal, ready) {
         signal.throwIfAborted()
         if (failure) throw failure
-        const abort = () => finish({ failure: signal.reason })
+        const abort = () => {
+          release()
+          finish({ failure: signal.reason })
+        }
         try {
           const result = await new Promise((resolve) => {
             finish = resolve
             notify = ready
             signal.addEventListener('abort', abort, { once: true })
             send = () => {
-              timer = setTimeout(() => failed('載入 Python 套件逾時'), 20000)
+              // Overlap the next clean interpreter with package I/O. The
+              // spare receives no source or input until its own Run click.
+              if (/\bsqlite3\b/.test(job.source)) warm()
+              timer = setTimeout(() => failed('載入 Python 套件逾時'), 12000)
               f.contentWindow.postMessage({ job }, '*')
             }
             if (loaded) send()
@@ -211,7 +221,7 @@ const BrowserPython = (() => {
   }
   function warm() {
     if (!spare && !navigator.connection?.saveData) {
-      spare = create(cdns[0])
+      spare = create(cdns[preferred])
       expiry = setTimeout(release, 60000)
     }
   }
@@ -231,12 +241,16 @@ const BrowserPython = (() => {
         '../src/audit.sql': studioCatalog.items.c43.code,
       },
     }
+    const first = preferred
     return RunIO.retry(signal, report, '切換 Python 下載節點', (i) => {
       report(i ? '正在從備援節點載入 Python' : '正在準備 Python 隔離區', 1)
-      const instance = spare || create(cdns[i])
+      const instance = spare || create(cdns[(first + i) % cdns.length])
       clearTimeout(expiry)
       spare = null
-      return instance.run(payload, signal, ready)
+      return instance.run(payload, signal, ready).catch((error) => {
+        if (!signal.aborted) release()
+        throw error
+      })
     })
   }
   return { warm, release, run }
