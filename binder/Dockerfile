@@ -21,6 +21,7 @@ ENV CARGO_NET_OFFLINE=true GOPROXY=off GOTOOLCHAIN=local
 RUN cargo build --locked --tests --examples --bins && cargo clippy --locked --all-targets && \
     cargo build --locked --manifest-path modules/Cargo.toml --bins && (cd modules && go build ./...) && \
     (cd labs && cargo build --locked --bins) && (cd atlas && cargo test --locked --no-run --test s50)
+RUN cd modules && go build -mod=readonly -o /home/student/lessons/ ./m03 ./m04 ./m06 ./m09 ./m11 ./m12
 COPY learn/studio/paths.json learn/studio/container.py binder/harbor_lab.py /runner/
 ENV HARBOR_ONLINE=1
 COPY binder/harbor_lab.json /usr/local/etc/jupyter/jupyter_server_config.d/harbor_lab.json

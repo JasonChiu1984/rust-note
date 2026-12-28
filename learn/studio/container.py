@@ -55,7 +55,8 @@ def main():
     # Preserve mtimes of unmodified sources. Cargo can reuse the prebuilt
     # artifacts. Edits use a per-job target so restoring the original cannot
     # accidentally execute a newer binary compiled from an old edit.
-    if not path.exists() or path.read_text() != request["code"]:
+    original = path.is_file() and path.read_text() == request["code"]
+    if not original:
         if "HARBOR_ONLINE" in os.environ and (
             path.suffix in {".rs", ".toml", ".sql", ".sh"} or key in {"c41", "c45"}
         ):
@@ -92,6 +93,16 @@ def main():
             ".go": ["go", "run", "-mod=readonly", "./" + lesson],
             ".py": ["python3", lesson + "/main.py"],
         }[lang]
+        # An unchanged module can skip CGO linking. The process, arguments,
+        # database and output are new for every request.
+        binary = Path("/home/student/lessons") / lesson
+        if (
+            lang == ".go"
+            and original
+            and "HARBOR_ONLINE" in os.environ
+            and binary.is_file()
+        ):
+            cmd = [str(binary)]
         run(cmd + [request.get("arg", "")], "modules", stdin)
     elif key in ("c26", "c45"):
         http_demo(key == "c45")

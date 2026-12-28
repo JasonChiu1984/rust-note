@@ -6,6 +6,7 @@ import shutil
 import signal
 import sys
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
 from container import lesson_paths
@@ -43,14 +44,31 @@ ENV = {
 async def execute(body):
     # Keep source and compiler output on the same user workspace volume.
     # go run and migration/verify.py both build short-lived executables.
-    with tempfile.TemporaryDirectory(dir=Path.home(), prefix="harbor-") as parent:
+    with ExitStack() as stack:
+        parent = stack.enter_context(
+            tempfile.TemporaryDirectory(dir=Path.home(), prefix="harbor-")
+        )
+        env = {**ENV, "TMPDIR": parent}
+        # SQLite integration tests create many short-lived WAL databases.
+        # Use a private memory-backed directory for test data only. Keep
+        # compilers, Go executables and build outputs on the home volume.
+        try:
+            if shutil.disk_usage("/dev/shm").free >= 16 * 1024 * 1024:
+                data = stack.enter_context(
+                    tempfile.TemporaryDirectory(dir="/dev/shm", prefix="harbor-")
+                )
+                env["CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"] = (
+                    "env TMPDIR=" + data
+                )
+        except OSError:
+            pass  # Some hubs have no usable shared memory mount.
         cwd = shutil.copytree("/lab", Path(parent) / "lesson")
         proc = await asyncio.create_subprocess_exec(
             sys.executable,
             "-I",
             HERE / "container.py",
             cwd=cwd,
-            env={**ENV, "TMPDIR": parent},
+            env=env,
             start_new_session=True,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
