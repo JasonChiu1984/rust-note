@@ -84,14 +84,14 @@ function head(){
  document.documentElement.classList.toggle('dark',!!state.dark)
  $('#head').innerHTML=iconBtn('menu','menu','課程目錄','id="hamb" aria-controls="side" aria-expanded="false"')+
  '<a href="#'+current+'" class="brand"><img src="learn/mark.svg" alt="" width="34" height="34">Harbor<span>Rust 實戰教室</span></a><nav aria-label="主選單">'+
- [['lesson','book','課程'],['lab','lab','實驗室'],['notes','note','我的筆記']].map(([a,b,c])=>'<a href="#'+(a==='lesson'?current:a)+'" '+(a===mode?'aria-current="page"':'')+'>'+I(b)+c+'</a>').join('')+'</nav>'+
+ [['lesson','book','課程'],['lab','lab','實驗室'],['notes','note','我的筆記']].map(([a,b,c])=>'<a href="#'+(a==='lesson'?current:a)+'" '+((a===mode||mode==='field'&&a==='lab')?'aria-current="page"':'')+'>'+I(b)+c+'</a>').join('')+'</nav>'+
  '<button data-a="search" class="search">'+I('search')+'<span>搜尋課程與程式碼</span><kbd>⌘ K</kbd></button>'+iconBtn('theme',state.dark?'sun':'moon',state.dark?'切換淺色':'切換深色')+iconBtn('library','download','教材下載與使用指南')
  $('.search').setAttribute('aria-label','搜尋課程與程式碼')
  if(!/Mac|iPhone|iPad/.test(navigator.platform))$('kbd').textContent='Ctrl K'
 }
 function side(){
  const list=ids.filter(k=>k[0]===book), n=list.filter(k=>state.done[k]).length, old=$('#topics')?.scrollTop||0
- $('#side').innerHTML='<div class="choose">'+I('layers',20)+'<label class="sr" for="book">切換教材</label><select id="book">'+Object.entries(books).map(([k,b])=>'<option value="'+k+'" '+(k===book?'selected':'')+'>'+b+'</option>').join('')+'</select>'+I('down',16)+'</div><div id="topics">'+
+ $('#side').innerHTML='<div class="choose">'+I('layers',20)+'<label class="sr" for="book">切換教材</label><select id="book">'+Object.entries(books).map(([k,b])=>'<option value="'+k+'" '+(k===book?'selected':'')+'>'+b+'</option>').join('')+'</select>'+I('down',16)+'</div><a class="fieldLink" href="#field/l01">'+I('lab',16)+' 資料擷取與工業通訊</a><div id="topics">'+
  list.map(k=>(groups[book][+k.slice(1)]?'<h3>'+groups[book][+k.slice(1)]+'</h3>':'')+'<a href="#'+k+'" '+(k===current&&mode==='lesson'?'aria-current="page"':'')+'><span>'+num(k)+'</span>'+esc(title(k))+'<i class="'+(state.done[k]?'done':'')+'">'+(state.done[k]?I('check',13)+'<span class="sr">已通過</span>':'')+'</i></a>').join('')+
  '</div><div class="progress"><div>本冊進度 <b>'+n+' / '+list.length+'</b></div><progress max="'+list.length+'" value="'+n+'" aria-label="本冊通過題數"></progress></div>'
  $('#topics').scrollTop=old
@@ -103,7 +103,7 @@ function route(){
  if(raw==='content')history.replaceState(null,'','#'+current)
  let [id,t,line]=raw.split('/')
  if(!id||id==='content')id=current
- if(!Object.hasOwn(lessons,id)&&!['notes','lab','guide','intro'].includes(id)){id=current;t=''}
+ if(!Object.hasOwn(lessons,id)&&!['notes','lab','field','guide','intro'].includes(id)){id=current;t=''}
  if($('#modal').open)$('#modal').close()
  toggleSide(false)
  mode=lessons[id]?'lesson':id
@@ -114,9 +114,10 @@ function route(){
  if(mode==='lesson')lesson(t)
  else if(mode==='notes')notebook()
  else if(mode==='lab')renderLab()
+ else if(mode==='field')Field.render(t)
  else $('.wrap').innerHTML='<a href="#'+current+'">← 返回課程</a><div class="reader">'+(id==='guide'?guide:intro)+'</div>'
  enhance()
- document.title=(mode==='lesson'?title(current):mode==='notes'?'我的筆記':mode==='lab'?'訂單實驗室':'閱讀指南')+' · Harbor Rust'
+ document.title=(mode==='lesson'?title(current):mode==='notes'?'我的筆記':mode==='field'?$('.field h1').textContent:mode==='lab'?'訂單實驗室':'閱讀指南')+' · Harbor Rust'
  window.scrollTo(0,0)
  main.focus({preventScroll:true})
  if(searchTerm){findInLesson(searchTerm);searchTerm=''}
@@ -362,7 +363,7 @@ function outputPractice(){
  const form=document.createElement('form')
  form.className='predict'
  form.innerHTML='<label for="guess">'+(isTest?'預測會執行幾個測試':'先寫出你預測的輸出')+'</label>'+
- '<p id="rule">'+(isTest?'只填測試數量。編譯和載入模組不算一個測試。':'逐行輸入，保留空格與大小寫。最後一個換行可省略。')+'以下比對教材的驗收值，不會執行輸入的文字。</p>'+
+ '<p id="rule">'+(isTest?'只填測試數量。編譯和載入模組不算一個測試。':'逐行輸入，保留空格與大小寫。最後一個換行可省略。')+'這裡只核對教材原始範例。要驗證修改後的程式，請按「編輯執行」。</p>'+
  '<textarea id="guess" rows="'+Math.max(1,lines.length)+'" aria-describedby="rule" maxlength="500" spellcheck="false" autocapitalize="off"></textarea>'+
  '<div class="actions"><button class="btn">核對答案</button><button class="btn alt" type="button" data-reveal aria-expanded="false" aria-controls="modelAnswer">顯示答案</button></div><p role="status"></p>'
  result.before(form)
@@ -383,7 +384,7 @@ function outputPractice(){
   let feedback
   if(!actual)feedback='先寫下你的預測，或點「顯示答案」查看驗收值。'
   else if(actual===answer){
-   feedback=isTest?'答對了。再檢查所有測試是否都通過，且沒有被略過。':'完全相符。試試「隨堂練習」中的變更題。'
+   feedback=isTest?'答對了，與原始範例的測試數量相符。再檢查所有測試是否都通過，且沒有被略過。':'與原始範例的輸出完全相符。試試「隨堂練習」中的變更題。'
    reveal(true)
   }else if(isTest)feedback='再數一次有測試標記的函式或方法，不必計入受測函式。'
   else{
@@ -393,11 +394,12 @@ function outputPractice(){
    else if(rows[diff]===undefined)feedback='少了第 '+(diff+1)+' 行，回頭找下一次輸出。'
    else feedback='第 '+(diff+1)+' 行不同。'+(rows[diff].trim()===lines[diff].trim()?'核對首尾空格。':'核對這一行的值、分隔符號與大小寫。')
   }
-  response.textContent=feedback
+  response.textContent=actual&&actual!==answer?'比對原始範例時，'+feedback:feedback
  }
 }
 
 function enhance(){
+ if(mode==="lesson")Studio.attach(current,tab)
  if(mode==='lesson'&&current[0]==='s'&&['py','go','rs'].includes(tab))outputPractice()
  $$('.reader a[href^="#"]').forEach(a=>{
    let id=a.hash.slice(1)
@@ -476,6 +478,7 @@ function timeline(){
 
 function renderLab(){
  $('.wrap').innerHTML='<div class="over">HARBOR / 訂單實驗室</div><h1>一張訂單，兩個品項</h1><p class="lead">A 有 5 件、B 有 4 件。先預約 A 的 3 件，再試著預約 B 的 5 件。A 會被扣掉嗎？</p><div class="lab"><div class="fields"><label>B 的需求量<input type="number" id="qty" min="1" max="9" step="1" value="5"></label><button class="btn" data-order="hold">預約 / 重送</button><label>現在時間（秒）<input type="number" id="clock" min="100" max="9999" value="100"></label></div><div class="actions">'+[['confirm','確認'],['cancel','取消'],['expire','逾期釋放'],['clear','重設']].map(([k,s])=>'<button class="btn alt" data-order="'+k+'">'+s+'</button>').join('')+'</div><div id="outcome" aria-live="polite"></div><h3>操作紀錄</h3><ol id="history"></ol></div><div class="reader"><h3>在同一張訂單上試三件事</h3><ol><li>先送出預設數量，再把 B 改成 4。第一次交易整筆回滾，第二次才會建立訂單。</li><li>保持 B 為 4 再送一次，然後改成 2 重送。比較原單重送和識別碼重用的差異。</li><li>假設在第 100 秒建立預約，將時間調到 160，依序按「確認」和「逾期釋放」。重設後，先在第 100 秒預約 B 的 4 件，於第 159 秒確認，再到第 160 秒重複確認。</li></ol><p>這是依 <a href="#m06/src">orders.rs</a> 與 <a href="#m02/src">domain.rs</a> 實作的單筆訂單模型。期限固定 60 秒。建立訂單最晚可選第 9999 秒，建單後能推進到第 10059 秒。時間只能前進。瀏覽器模擬狀態與數量，不連接 SQLite，也不模擬並行鎖或 I/O 故障。離開本頁會重設。要驗證正式程式，請做 <a href="#m06/compare">三語交易實驗</a>。</p></div>'
+ $('.wrap').insertAdjacentHTML('afterbegin',Field.navigation('lab'))
  timeline()
  let order=null,now=100
  function show(message){

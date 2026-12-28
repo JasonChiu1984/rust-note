@@ -1,0 +1,374 @@
+.try {
+  background: #c9c2ff;
+  color: #211c4d;
+  padding: 6px 11px;
+  border-radius: 6px;
+  white-space: nowrap;
+  font: 650 13px/1.5 system-ui;
+  order: 1;
+  margin-left: auto;
+}
+.try:hover {
+  background: #e8e5ff;
+}
+.reader .bar .icon,
+.toolbar .icon {
+  order: 2;
+  flex: none;
+}
+.reader .bar {
+  overflow-wrap: anywhere;
+  flex-wrap: wrap;
+}
+.toolbar .try {
+  margin-right: 5px;
+}
+#modal.studio {
+  max-height: 94dvh;
+  width: min(1240px, 96vw);
+  border-radius: 14px;
+}
+.studio .dialogBar {
+  padding: 8px 18px;
+  z-index: 6;
+}
+.studio .inside {
+  padding: 0;
+}
+.workbar,
+.runrow,
+.langs {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.workbar {
+  font-size: 14px;
+  padding: 10px 18px;
+  gap: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.workbar button {
+  min-height: 34px;
+  color: var(--brand);
+  font-weight: 600;
+}
+.langs {
+  gap: 1px;
+  background: var(--soft);
+  border-radius: 9px;
+  padding: 3px;
+}
+.langs > * {
+  padding: 3px 11px;
+}
+.langs button {
+  border-radius: 6px;
+  color: var(--sub);
+}
+.langs [aria-pressed='true'] {
+  background: var(--tint);
+  color: var(--brand);
+}
+#draft {
+  margin-right: auto;
+  color: var(--sub);
+  font-size: 13px;
+}
+.workgrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  height: min(680px, 70dvh);
+}
+.buffer {
+  background: #222631;
+  color: #f7f9ff;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.filehead {
+  font: 14px/1.5 var(--mono);
+  padding: 12px 17px;
+  color: #d8ddef;
+}
+#buffer {
+  flex: 1;
+  min-height: 0;
+}
+#buffer .cm-editor {
+  height: 100%;
+  font: 15px/1.7 var(--mono);
+  background: #1c2034;
+  overflow-wrap: normal;
+}
+#buffer .cm-scroller {
+  font-family: inherit;
+  line-height: inherit;
+  overscroll-behavior: contain;
+}
+#buffer .cm-line {
+  padding: 0 12px;
+}
+#buffer .cm-gutters {
+  background: #1c2034;
+  color: #9faac7;
+}
+#buffer .cm-focused {
+  outline: 2px solid #ada0ff;
+  outline-offset: -2px;
+}
+.runbox {
+  padding: 20px;
+  overflow: auto;
+  font-size: 14px;
+  min-width: 0;
+}
+.runbox label {
+  display: block;
+  font-weight: 650;
+  margin: 10px 0 5px;
+}
+.runbox :is(select, input, textarea),
+.labInput {
+  display: block;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 9px;
+  background: var(--soft);
+  width: 100%;
+  font: 14px/1.55 var(--mono);
+  margin-bottom: 6px;
+  color: var(--ink);
+}
+.runbox h3 {
+  font-size: 17px;
+}
+.runbox .notice {
+  margin-top: 5px;
+}
+.runrow {
+  margin: 18px 0 12px;
+}
+.runrow small {
+  margin-left: auto;
+  color: var(--sub);
+}
+.verdict {
+  font-weight: 650;
+  color: var(--sub);
+  margin-bottom: 8px;
+}
+.verdict.ok {
+  color: var(--green);
+}
+.verdict.bad {
+  color: var(--red);
+}
+#terminal pre {
+  padding: 12px 14px;
+  background: var(--soft);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 14px/1.6 var(--mono);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin: 6px 0;
+}
+#terminal summary,
+.privateGuide summary {
+  font-weight: 600;
+  color: var(--brand);
+  padding: 9px 0;
+}
+.diagnosis {
+  padding: 12px;
+  border-left: 3px solid var(--red);
+  background: var(--soft);
+  margin-bottom: 12px;
+}
+.diagnosis p {
+  margin: 4px 0 8px;
+}
+.privateGuide {
+  border-top: 1px solid var(--line);
+  margin-top: 20px;
+}
+.privateGuide ol {
+  padding-left: 20px;
+}
+@media (max-width: 819px) {
+  .workgrid {
+    display: block;
+    height: auto;
+  }
+  .buffer {
+    height: 40dvh;
+    min-height: 220px;
+  }
+  .runbox {
+    padding: 14px;
+    overflow: visible;
+  }
+  .workbar {
+    gap: 8px;
+    padding: 7px 12px;
+    font-size: 13px;
+  }
+  .langs > * {
+    padding: 3px 8px;
+  }
+  #draft {
+    font-size: 12px;
+  }
+  .toolbar .try {
+    font-size: 12px;
+    padding: 6px;
+  }
+  .toolbar {
+    gap: 6px;
+    padding: 0 8px;
+  }
+  .reader .bar {
+    gap: 5px;
+    padding-left: 10px;
+  }
+  .studio .dialogBar {
+    padding: 5px 14px;
+  }
+  #buffer .cm-editor {
+    font-size: 16px;
+  }
+}
+
+.fieldLink {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  padding: 11px;
+  border-top: 1px solid var(--line);
+  text-decoration: none;
+}
+.fieldTabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding-bottom: 22px;
+  margin-bottom: 24px;
+  border-bottom: 1px solid var(--line);
+}
+.fieldTabs a {
+  border-radius: 7px;
+  text-decoration: none;
+  padding: 5px 10px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--sub);
+}
+.fieldTabs a[aria-current],
+.fieldTabs a:hover {
+  background: var(--tint);
+  color: var(--brand);
+}
+.field .bench {
+  background: var(--soft);
+  padding: 20px 24px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  margin: 24px 0;
+}
+.field .bench h2 {
+  margin-top: 0;
+}
+.field h2 {
+  margin: 26px 0 10px;
+  font-size: 21px;
+}
+.field .actions {
+  margin-top: 12px;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+.field ol {
+  padding-left: 23px;
+}
+.field li,
+.field p:not(.lead) {
+  margin-bottom: 12px;
+  line-height: 1.9;
+}
+.sequence {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--brand);
+}
+.sequence span {
+  flex: 1;
+  text-align: center;
+  padding: 14px 8px;
+  background: var(--tint);
+  font-weight: 600;
+  border-radius: 9px;
+}
+.flow span {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 14px;
+}
+#refreshData {
+  font-weight: 650;
+  color: var(--brand);
+  padding: 6px 0;
+}
+@media (max-width: 600px) {
+  .sequence {
+    flex-direction: column;
+    gap: 1px;
+  }
+  .sequence span {
+    width: 100%;
+    padding: 8px;
+  }
+  .sequence b {
+    transform: rotate(90deg);
+  }
+  .fieldTabs {
+    gap: 5px;
+  }
+  .fieldTabs a {
+    font-size: 13px;
+    padding: 6px 8px;
+  }
+  .field .bench {
+    padding: 14px;
+  }
+}
+
+.panHint {
+  display: none;
+}
+@media (max-width: 819px) {
+  .panHint {
+    display: block;
+    color: #c5cce2;
+    margin-top: 2px;
+  }
+}
+#twoPages {
+  margin-left: 14px;
+  color: var(--brand);
+  font-weight: 650;
+}
+.field pre {
+  overflow: auto;
+  font: 14px/1.7 var(--mono);
+  padding: 12px;
+  background: var(--soft);
+}

@@ -1,0 +1,571 @@
+'use strict'
+const Studio = (() => {
+  const { items } = studioCatalog
+  const privateHost = document.documentElement.dataset.private === 'true'
+  const names = { py: 'Python', rs: 'Rust', go: 'Go', sql: 'SQL', toml: 'TOML', sh: 'Shell' }
+  const cache = new Map()
+  const storage = 'harbor-draft-'
+  let password = '',
+    editor,
+    job,
+    closing
+  function load(k) {
+    if (cache.has(k)) return cache.get(k)
+    try {
+      return JSON.parse(sessionStorage.getItem(storage + k)) || {}
+    } catch {
+      return {}
+    }
+  }
+  function stash(k, value) {
+    cache.set(k, value)
+    try {
+      if (Object.keys(value).length) sessionStorage.setItem(storage + k, JSON.stringify(value))
+      else sessionStorage.removeItem(storage + k)
+      return true
+    } catch {
+      return false
+    }
+  }
+  function explain(log, kind, offset = 0) {
+    if (/CHECK constraint failed|ConstraintViolation|SqliteFailure.*constraint/i.test(log)) {
+      const check = log.match(/CHECK constraint failed: ([^"\n]+)/i)
+      return (
+        'SQLite 拒絕這一筆資料。' +
+        (check ? '檢查 CHECK 條件 ' + check[1].slice(0, 80) + '。' : '請比對資料表的約束。') +
+        '對照失敗測試寫入的數值，確認邊界是否包含等號。'
+      )
+    }
+    if (kind === 'sql' && /syntax error|SqlInputError/i.test(log))
+      return 'SQLite 無法解析這段 SQL。請從 near 或 offset 指出的關鍵字往前檢查括號、逗號和敘述結尾。'
+    if (kind === 'rs' && log.includes('E0599'))
+      return '這個型別沒有可用的同名方法。先看編譯器指出的接收者型別，核對方法拼字與提供方法的 trait 是否已匯入。'
+    const assertion =
+      log.match(/left:\s*([^\n]+)\n\s*right:\s*([^\n]+)/) ||
+      log.match(/got (.+?), want ([^\n]+)/) ||
+      log.match(/AssertionError: ([^\n]+?) != ([^\n]+)/)
+    if (assertion && /assertion|--- FAIL|AssertionError/i.test(log))
+      return (
+        '斷言失敗。這個比較的兩邊是 ' +
+        assertion[1].slice(0, 100) +
+        ' 與 ' +
+        assertion[2].slice(0, 100) +
+        '。請先確認測試的期望值，再檢查實際運算。'
+      )
+    if (kind === 'go') {
+      log = log.match(/^.*?\.go:\d+:\d+:.*$/m)?.[0] || log
+      if (/cannot use|mismatched types/.test(log))
+        return 'Go 型別不符。檢查切片元素或參數的宣告型別。字串和整數不能互換，若要產生十進位文字，使用 strconv.Itoa(n)。'
+      if (/declared and not used|declared but not used/.test(log))
+        return 'Go 不允許宣告後未使用的區域變數。比對 range 宣告與迴圈裡的拼字，不需要索引時可寫成 _。'
+    }
+    if (kind === 'rs' && log.includes('E0382')) {
+      const moved = log.match(/moved value: .([\w.]+)./)
+      const at = log.match(/^\s*(\d+) \|[^\n]*\n\s*\|[^\n]*\bmoved here/m)
+      if (moved && at)
+        return (
+          moved[1] +
+          ' 在第 ' +
+          (Number(at[1]) - offset) +
+          ' 行已移動。再次使用前，先想想接收端能否改為借用。需要獨立副本時，可在移動前呼叫 clone()。'
+        )
+    }
+    if (kind === 'py' && /^(?:[\w.]+\.)?ZeroDivisionError\b/.test(log))
+      return '分母是零。請先判斷分母，再進行除法。'
+    const rules = [
+      [
+        /missing source time|stale or future source time/,
+        '檢查來源時間戳與 UTC 時鐘。模擬站只接受最近 30 秒的資料，品質 Good 仍可能是過期值。',
+      ],
+      [/expected Double/, '核對節點的 VariantType。此例只接受 Double，文字或整數都不能直接當成溫度。'],
+      [/ACK length|ACK fields/, '核對 ACKF、28 位元組總長和小端序。緩衝區長度欄從第 13 與 17 個位元組開始。'],
+      [
+        /need 3 closes|date or price/,
+        '均線需要三個依序排列的交易日。檢查日期是否存在、使用 YYYY-MM-DD、沒有重複且價格為正。',
+      ],
+      [
+        /weather row/,
+        '時間請用 HH:00 或 YYYY-MM-DDTHH:00，逐列相隔一小時。檢查溫度與非負降水量。拒絕缺值，避免用零替代缺測。',
+      ],
+      [
+        /E0382|borrow of moved value/,
+        '值已移動。先找出取得所有權的呼叫。只讀資料時把參數改為借用，需要兩份獨立資料時才考慮 clone()。',
+      ],
+      [/E0499|E0502/, '可變借用與其他借用重疊。找出第一次借用的最後一次使用，縮小它的作用域，再修改容器。'],
+      [
+        /E0597|E0716|does not live long enough/,
+        '被借用的值先離開了作用域。先以 let 綁定擁有者，再建立參照，確保擁有者活得夠久。',
+      ],
+      [
+        /E0308|mismatched types|cannot use .* as/,
+        '型別不符。比較 expected 與 found，檢查尾端分號是否讓回傳值變成 ()，以及函式要求的是值還是參照。',
+      ],
+      [
+        /E0425|undefined:|NameError|UnboundLocalError/,
+        '名稱尚未定義。檢查大小寫、宣告順序與作用域，注意區塊內建立的變數。',
+      ],
+      [/E0596|E0384/, '這個綁定不能修改。確認需要改動後，再為綁定加 mut，或傳入 &mut 參照。'],
+      [/E0277/, '缺少所需的 trait 實作。從 required by 找出限制，檢查傳入型別、格式化符號或 ? 的錯誤轉換。'],
+      [
+        /E043[23]|ModuleNotFoundError|no required module|unresolved import/,
+        '執行環境找不到套件或模組。先核對拼字與匯入路徑，專案內相依請在完整環境執行。',
+      ],
+      [/IndentationError|TabError/, '同一層使用一致的縮排。檢查冒號後的第一行，避免混用 Tab 和空格。'],
+      [
+        /SyntaxError|syntax error|expected one of|expected .+found|unclosed delimiter|unexpected closing/is,
+        '解析器在這裡無法繼續。由標記行往上一行檢查引號、括號、逗號與區塊結尾。',
+      ],
+      [
+        /ZeroDivisionError|divide by zero|divide .+ by zero/i,
+        '分母是零。替空資料或零筆樣本定義處理方式，再進行除法。',
+      ],
+      [
+        /IndexError|index out of|out of bounds/i,
+        '索引超出範圍。長度為 n 時最後一格是 n − 1，空集合沒有第一格。',
+      ],
+      [
+        /TypeError|invalid operation/,
+        '運算元型別或函式參數不合。檢查錯誤指出的兩個型別，特別留意輸入字串和數字。',
+      ],
+      [
+        /KeyError|JSONDecodeError|invalid character/,
+        '資料欄位或格式不符。查看輸入的第一筆紀錄，分辨缺值、空陣列及錯誤頁面。',
+      ],
+      [
+        /imported and not used|declared and not used/,
+        'Go 會拒絕未使用的匯入或區域變數。刪除多餘宣告，或讓結果參與運算。',
+      ],
+      [/Modbus exception 02/, '設備回覆非法資料位址。這個模擬站只提供零起算的偏移 0、數量 1。'],
+      [
+        /MBAP|byte count|frame length/,
+        '檢查封包長度與交易編號。Modbus 的 Length 包含 Unit ID，資料長度欄位則只計暫存器內容。',
+      ],
+      [
+        /BadNodeIdUnknown|BadNodeIdInvalid/,
+        '伺服器查無這個節點。先由 URI 取得 namespace index，再核對識別字 Temp 的大小寫與型別。',
+      ],
+      [
+        /assertion|AssertionError|--- FAIL|FAILED \(|test result: FAILED/i,
+        '測試執行到了斷言。對照失敗案例中的實際值與期望值，追查第一次改變狀態的那一行。',
+      ],
+      [
+        /deadlock|timed out|timeout|逾時/i,
+        '執行沒有在期限內結束。檢查迴圈終止條件、通道兩端和鎖，編譯服務忙碌時也可能逾時。',
+      ],
+      [
+        /ValueError|invalid digit|ParseInt|invalid syntax/,
+        '檢查輸入能否轉成需要的型別，以及數值和參數是否落在本課允許的範圍。',
+      ],
+      [
+        /panic|unwrap|expect\(/,
+        '程式主動中止。沿 panic 顯示的來源位置回查哪個條件不成立，對可預期的錯誤提供分支。',
+      ],
+    ]
+    return (
+      rules.find(([pattern]) => pattern.test(log))?.[1] ||
+      names[kind] +
+        ' 執行沒有正常結束。先查看第一個錯誤和檔名，保留一處修改再重跑，區分編譯、輸入與執行階段的問題。'
+    )
+  }
+  function locationLine(s, file, offset) {
+    const firstError = s.search(/^error(?:\[E\d+\])?: (?!test failed)/m)
+    if (firstError !== -1) s = s.slice(firstError)
+    const lines = [...s.matchAll(/File "([^"]+)", line (\d+)|(?:-->\s*|at )?([\w./-]+\.(?:rs|go)):(\d+)/g)]
+    const name = file.split('/').pop()
+    const hits = lines.filter(
+      (m) =>
+        (m[1] || m[3]).endsWith(name) ||
+        (!privateHost && /(?:prog(?:_test)?\.go|main\.rs|lib\.rs)$/.test(m[3])),
+    )
+    const m = file.endsWith('.py') ? hits.at(-1) : hits[0]
+    return m ? Number(m[2] || m[4]) - (offset || 0) : 0
+  }
+  function stop() {
+    if (job) {
+      job.abort()
+      job = null
+    }
+  }
+  function open(key) {
+    const v = items[key]
+    if (!v) return
+    if (closing) closing()
+    const m = $('#modal'),
+      inside = () => m.querySelector('.inside')
+    const local = privateHost && !v.field
+    const needs = v.private && !local
+    const python = v.lang === 'py'
+    const engine = local
+      ? '個人容器'
+      : needs
+        ? '完整專案'
+        : python
+          ? 'Python · Pyodide'
+          : v.lang === 'go'
+            ? 'Go Playground'
+            : 'Rust Playground'
+    const switching = m.open
+    const d = load(key)
+    const k = key.slice(0, 3)
+    const siblings = ['py', 'go', 'rs', 'net'].map((s) => k + s).filter((s) => items[s])
+    const status = () => $('#runStatus')
+    const label = v.tests ? '執行測試' : '執行'
+    const notice = needs
+      ? v.private
+      : local
+        ? '只在你的私人容器執行。請勿執行他人提供、未經確認的程式。'
+        : python
+          ? '在瀏覽器的隔離區執行。首次下載 Python 需要幾秒鐘。'
+          : '按下執行會將目前的程式與輸入傳送至 ' +
+            (v.lang === 'go' ? 'play.golang.org' : 'play.rust-lang.org') +
+            '。請勿填入密碼或私人資料。'
+    const special =
+      !local &&
+      !needs &&
+      (key === 'm03rs'
+        ? '線上版將 extended_code 轉為 i32，以配合新版 rusqlite。'
+        : ['c17', 'c18', 'c19', 'c20', 'c21', 'c22', 'm02', 'm03', 'm04', 'm05', 'm06', 'm07'].includes(key)
+          ? '執行前六項業務測試。完整環境可跑全部十四項，包含並行競爭測試。'
+          : ['c42', 'c43', 'c44', 'm11', 'm12'].includes(key)
+            ? '使用 Harbor 核心與 9 項完整性測試。'
+            : v.cases
+              ? '以選取值作為第一個命令列參數。'
+              : /^s4[45]/.test(key)
+                ? '已附上 zone.txt。'
+                : v.code.includes('asyncio.run(')
+                  ? '頂層 asyncio.run 會交給瀏覽器既有的事件迴圈等待。'
+                  : '')
+    const destination = key.startsWith('l')
+      ? '#field/' + k
+      : key.startsWith('c')
+        ? '#' + key + '/read'
+        : '#' + k + '/' + (key.slice(3) || 'src')
+    const html =
+      '<div class="workbar"><div class="langs">' +
+      (siblings.length > 1
+        ? siblings
+            .map(
+              (s) =>
+                '<button data-switch="' +
+                s +
+                '" aria-pressed="' +
+                (key === s) +
+                '">' +
+                (s.endsWith('net') ? '連線實作' : names[items[s].lang]) +
+                '</button>',
+            )
+            .join('')
+        : '<b>' + names[v.lang] + '</b>') +
+      '</div><span id="draft"></span><button id="restore">還原範例</button><button id="grab">複製</button><button id="store">下載</button></div>' +
+      '<div class="workgrid"><section class="buffer"><div class="filehead">' +
+      esc(v.path) +
+      '<small class="panHint">↔ 左右滑動看長行</small></div><div id="buffer"></div></section>' +
+      '<section class="runbox"><h3>' +
+      engine +
+      '</h3><p class="notice">' +
+      esc(notice) +
+      ' ' +
+      esc(special || '') +
+      '</p>' +
+      (v.cases
+        ? '<label for="param">命令列參數</label><select id="preset" aria-label="教材案例">' +
+          v.cases
+            .map(([arg, , desc], i) => '<option value="' + i + '">' + esc(arg + ' · ' + desc) + '</option>')
+            .join('') +
+          '<option value="-1">自行輸入</option></select><input id="param" maxlength="512"><p id="expected"></p>'
+        : '') +
+      (v.input !== undefined
+        ? '<label for="stdinput">標準輸入</label><textarea rows="4" id="stdinput" maxlength="30000" spellcheck="false"></textarea>'
+        : '') +
+      (local
+        ? '<label for="pair">個人環境配對碼</label><input id="pair" type="password" autocomplete="off" placeholder="見啟動時的終端機">'
+        : '') +
+      (needs
+        ? ''
+        : '<div class="runrow"><button class="btn" id="execute" aria-keyshortcuts="Control+Enter Meta+Enter">' +
+          I('play', 16) +
+          label +
+          '</button><button id="stopRun" class="btn alt" disabled>停止</button><small>Ctrl / ⌘ ↵</small></div>') +
+      (needs
+        ? ''
+        : '<div class="verdict" role="status" id="runStatus">尚未執行</div><div id="terminal"></div>') +
+      (local
+        ? ''
+        : '<details class="privateGuide" ' +
+          (needs ? 'open' : '') +
+          '><summary>完整專案環境</summary><p>使用你自己的 GitHub Codespace 或本機 Docker。Codespaces 需登入，可能使用帳戶額度。保持連接埠私人。</p><a href="https://codespaces.new/JasonChiu1984/rust-note?quickstart=1" target="_blank" rel="noopener noreferrer">開啟 GitHub Codespaces ↗</a><ol><li>在儲存庫終端機執行 <code>sh learn/studio/start.sh</code>，首次建置需數分鐘。</li><li>開啟終端機印出的私人網址，接上 <code>' +
+          esc(destination) +
+          '</code>，點「' +
+          (key.endsWith('net') ? '連線實作' : '編輯執行') +
+          '」。</li><li>輸入終端機配對碼。要沿用此處的修改，請先複製再貼上。結束後停止 Codespace。</li></ol></details>') +
+      '</section></div>'
+    if (!m.open) modal('程式實作', html, 'wide studio')
+    else inside().innerHTML = html
+    let active = true
+    let initial = d.code ?? v.code
+    function payload() {
+      const a = { code: editor ? editor.read() : initial }
+      if (v.cases) a.arg = $('#param').value
+      if (v.input !== undefined) a.stdin = $('#stdinput').value
+      return a
+    }
+    function inform(msg, cls = '') {
+      if (status()) {
+        status().textContent = msg
+        status().className = 'verdict ' + cls
+      }
+    }
+    function changed() {
+      if (!active) return
+      $('#grab').textContent = '複製'
+      const data = payload()
+      if (data.code === v.code) delete data.code
+      if (data.stdin === v.input) delete data.stdin
+      if (data.arg === v.cases?.[0][0]) delete data.arg
+      const saved = stash(key, data)
+      $('#draft').textContent = Object.keys(data).length
+        ? saved
+          ? '本分頁已暫存'
+          : '僅存於記憶體'
+        : '原始範例'
+      if (job) cancel()
+      if ($('#terminal')?.childElementCount) inform('已修改，以下為上次結果。')
+    }
+    if (v.cases) {
+      const input = $('#param'),
+        sel = $('#preset')
+      input.value = d.arg ?? v.cases[0][0]
+      input.oninput = () => {
+        const i = v.cases.findIndex((c) => c[0] === input.value)
+        sel.value = String(i)
+        $('#expected').textContent = i < 0 ? '自訂參數，沒有參考值。' : '教材參考值　' + v.cases[i][1]
+        changed()
+      }
+      sel.onchange = () => {
+        if (+sel.value < 0) {
+          input.value = ''
+          input.focus()
+        } else input.value = v.cases[+sel.value][0]
+        input.oninput()
+      }
+      input.oninput()
+    }
+    if ($('#stdinput')) {
+      const input = $('#stdinput')
+      input.value = d.stdin ?? v.input
+      input.oninput = changed
+    }
+    if (local) {
+      $('#pair').value = password
+      $('#pair').oninput = (e) => (password = e.target.value.trim())
+    }
+    if (v.field) Field.connect(key, () => active)
+    editor = makeBuffer($('#buffer'), v.lang, initial, changed)
+    changed()
+    $('#restore').onclick = () => {
+      if (!confirm('還原程式碼和輸入？目前的草稿會被取代。')) return
+      editor.replace(v.code)
+      if (v.cases) {
+        $('#param').value = v.cases[0][0]
+        $('#param').oninput()
+      }
+      if ($('#stdinput')) {
+        $('#stdinput').value = v.input
+        $('#stdinput').dispatchEvent(new Event('input'))
+      }
+      if ($('#terminal')) $('#terminal').replaceChildren()
+      changed()
+      inform('已還原，尚未執行。')
+    }
+    $('#grab').onclick = async () => {
+      const text = editor.read()
+      $('#grab').textContent = '複製'
+      try {
+        await navigator.clipboard.writeText(text)
+        if (active && text === editor.read()) $('#grab').textContent = '已複製'
+      } catch {
+        if (active) prompt('請手動複製', editor.read())
+      }
+    }
+    $('#store').onclick = () => {
+      const a = document.createElement('a')
+      a.href = URL.createObjectURL(new Blob([editor.read()], { type: 'text/plain;charset=utf-8' }))
+      a.download = v.path.split('/').pop()
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000)
+    }
+    function buttons(running) {
+      $('#execute').disabled = running
+      $('#stopRun').disabled = !running
+    }
+    function cancel() {
+      stop()
+      buttons(false)
+      inform(local || !python ? '已停止等待。遠端工作可能繼續至期限。' : '已停止執行。')
+    }
+    function show(res) {
+      const term = $('#terminal')
+      const out = String(res.out || '').slice(0, 96000)
+      const err = String(res.err || '').slice(0, 96000)
+      if (typeof res.ok !== 'boolean') throw Error('執行器未回傳狀態')
+      const log =
+        v.lang === 'py' || !out
+          ? err
+          : /error\[|^error: (?!test failed)|panic:|prog\.go:\d+/m.test(err)
+            ? err
+            : err + '\n' + out
+      // Read exception types from the traceback, never from user stdout.
+      const diagnostic =
+        v.lang === 'py'
+          ? err.match(/^[\w.]+(?:Error|Exception|Exit|Interrupt)\b[^\n]*/gm)?.at(-1) || err
+          : log
+      let markup = ''
+      if (!res.ok) {
+        const n = locationLine(log, v.path, res.offset)
+        const jump = n > 0 && n <= editor.read().split('\n').length && v.lang !== 'sql'
+        markup =
+          '<div class="diagnosis"><strong>如何排查</strong><p>' +
+          esc(explain(diagnostic, v.lang, res.offset)) +
+          '</p>' +
+          (jump
+            ? '<button class="btn alt" id="lineJump" data-row="' + n + '">查看第 ' + n + ' 行</button>'
+            : '') +
+          '</div>'
+      }
+      if (out) markup += '<b>標準輸出</b><pre id="stdout" tabindex="0">' + esc(out) + '</pre>'
+      if (err)
+        markup +=
+          '<details ' +
+          (!out || !res.ok || /warning:/.test(err) ? 'open' : '') +
+          '><summary>診斷與標準錯誤</summary><pre id="stderr" tabindex="0">' +
+          esc(err) +
+          '</pre></details>'
+      term.innerHTML = markup || '<p>程式沒有產生輸出。</p>'
+      const target = v.cases?.find((c) => c[0] === $('#param').value)?.[1]
+      const verdict = target == null ? '' : out === target + '\n' ? ' · 符合參考值' : ' · 與參考值不同'
+      inform(res.ok ? '執行成功' + verdict : '執行失敗', res.ok ? 'ok' : 'bad')
+      if ($('#lineJump')) $('#lineJump').onclick = () => editor.jump(Number($('#lineJump').dataset.row))
+      if (innerWidth < 820) status().scrollIntoView({ block: 'nearest' })
+    }
+    async function run() {
+      if (needs || job) return
+      if (local && !password) {
+        inform('請輸入終端機的配對碼。', 'bad')
+        $('#pair').focus()
+        return
+      }
+      const request = { key, ...payload() }
+      if (local && new TextEncoder().encode(JSON.stringify(request)).length > 128000) {
+        inform(
+          '請縮短程式碼或標準輸入。私人環境每次最多接受 128,000 位元組，包含 UTF-8 程式、輸入與 JSON 欄位。',
+          'bad',
+        )
+        return
+      }
+      const ctrl = new AbortController(),
+        signal = ctrl.signal
+      job = ctrl
+      buttons(true)
+      $('#terminal').replaceChildren()
+      const expire = () => {
+        if (job !== ctrl) return
+        cancel()
+        inform('等待逾時。請檢查網路、迴圈和通道，再重新執行。', 'bad')
+      }
+      let timeout = setTimeout(expire, local ? 190000 : 65000)
+      inform(local ? '正在建立隔離容器…' : python ? '載入 Python 執行環境…' : '正在編譯與執行…')
+      try {
+        let result
+        if (local) {
+          const res = await fetch('/run', {
+            method: 'POST',
+            body: JSON.stringify(request),
+            headers: { 'Content-Type': 'application/json', 'X-Class-Key': password },
+            signal,
+          })
+          if (!res.ok)
+            throw Error(
+              res.status === 403
+                ? '請確認配對碼與私人網址。'
+                : res.status === 429
+                  ? '上一個容器尚未結束，請稍候。'
+                  : 'HTTP ' + res.status,
+            )
+          result = await res.json()
+          if (result.error) throw Error(result.error)
+        } else if (python) {
+          result = await runPython(request, signal, () => {
+            if (job !== ctrl) return
+            inform('Python 執行中…')
+            clearTimeout(timeout)
+            timeout = setTimeout(expire, 12000)
+          })
+        } else result = await Playground.remote(request, signal)
+        if (job === ctrl) show(result)
+      } catch (e) {
+        if (job === ctrl) {
+          const reason = String(e.message).slice(0, 220)
+          const tip = /HTTP 429/.test(reason)
+            ? '執行服務暫時限制請求（HTTP 429）。請稍候再執行，避免連續重送。'
+            : !navigator.onLine
+              ? '瀏覽器目前離線，無法連上執行服務。恢復網路後再試，草稿仍在本分頁。'
+              : /Failed to fetch|NetworkError|Load failed/i.test(reason)
+                ? '無法連上執行服務。請確認網路與瀏覽器連線設定，稍後再試。'
+                : '無法完成執行。' + reason
+          inform(tip, 'bad')
+        }
+      } finally {
+        clearTimeout(timeout)
+        if (job === ctrl) {
+          job = null
+          buttons(false)
+        }
+      }
+    }
+    if (!needs) {
+      $('#execute').onclick = run
+      $('#stopRun').onclick = cancel
+    }
+    const shortcut = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault()
+        e.stopPropagation()
+        run()
+      }
+    }
+    m.addEventListener('keydown', shortcut, true)
+    closing = () => {
+      active = false
+      stop()
+      editor.destroy()
+      editor = null
+      m.removeEventListener('keydown', shortcut, true)
+      m.removeEventListener('close', onclose)
+      closing = null
+    }
+    const onclose = () => {
+      if (!m.open) closing?.()
+    }
+    m.addEventListener('close', onclose)
+    for (const b of m.querySelectorAll('[data-switch]'))
+      b.onclick = () => {
+        if (key !== b.dataset.switch) open(b.dataset.switch)
+      }
+    if (switching) m.querySelector('[data-switch][aria-pressed="true"]')?.focus({ preventScroll: true })
+    m.scrollTop = 0
+  }
+  function attach(id, tab) {
+    const k = id[0] === 'c' || tab === 'src' ? id : id + tab
+    const file = items[k]
+    if (!file || (id[0] === 'c' && !['read', 'demo'].includes(tab))) return
+    const bar = $('#page .toolbar div') || $('#page .reader .bar')
+    if (!bar) return
+    const button = document.createElement('button')
+    button.className = 'try'
+    button.dataset.studio = k
+    button.innerHTML = I('play', 15) + '編輯執行'
+    button.onclick = () => open(k)
+    bar.prepend(button)
+  }
+  return { attach, open, stash, load }
+})()

@@ -20,7 +20,7 @@ parser.add_argument(
 )
 args = parser.parse_args()
 if args.live:
-    for file in [
+    files = [
         "index.html",
         "library.html",
         "learn/app.js",
@@ -30,13 +30,23 @@ if args.live:
         "main.html",
         "atlas.html",
         "modules.html",
-    ]:
+        "learn/studio/catalog.js",
+        "learn/studio/editor.js",
+        "learn/studio/python.js",
+        "learn/studio/play.js",
+        "learn/studio/field.js",
+        "learn/studio/studio.js",
+        "learn/studio/studio.css",
+        "learn/studio/labs/list.html",
+        "learn/studio/labs/next.html",
+    ]
+    for file in files:
         with urllib.request.urlopen(
             "https://jasonchiu1984.github.io/rust-note/" + file, timeout=60
         ) as r:
             if r.read() != (root / file).read_bytes():
                 raise SystemExit("Published file differs from this checkout: " + file)
-    print("9 published assets match this checkout.", flush=True)
+    print(len(files), "published assets match this checkout.", flush=True)
 
 
 def run(i):

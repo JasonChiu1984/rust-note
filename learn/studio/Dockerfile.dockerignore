@@ -1,0 +1,8 @@
+**
+!interactive/harbor/**
+!learn/studio/container.py
+!learn/studio/paths.json
+**/__pycache__/
+**/target/
+**/.env*
+**/*.db*

@@ -6,6 +6,20 @@
 
 **[下載原版離線教材](Rust-Offline.zip?raw=true)**　｜　**[查看 Rust 專案原始碼](interactive/harbor/src)**　｜　**[查閱三語語法速查表](interactive/harbor/Syntax.md)**
 
+## 線上程式實作
+
+開啟 [Python](https://jasonchiu1984.github.io/rust-note/#s24/py)、[Go](https://jasonchiu1984.github.io/rust-note/#s24/go) 或 [Rust](https://jasonchiu1984.github.io/rust-note/#c2/demo)，按「編輯執行」修改程式，再按 Ctrl+Enter 或 ⌘+Enter。執行後可查看輸出、原始診斷和中文排錯建議。
+
+Python 在瀏覽器執行。公開版 Go、Rust 會將目前程式與輸入提交至官方 Playground，請勿輸入私人資料。需要 CGO、完整 Harbor 工作區、子程序或本機連線的實驗，請先啟動[私人教室](learn/studio/README.md)。編輯器支援相同的操作，程式在個人容器內執行。
+
+| 實驗 | 實作內容 |
+|---|---|
+| [網路爬蟲](https://jasonchiu1984.github.io/rust-note/#field/l01) | 抓取練習索引，解析站內連結和去除重複路徑 |
+| [股市資料](https://jasonchiu1984.github.io/rust-note/#field/l02) | TWSE 2330 收盤資料、漲跌幅、三日均線 |
+| [天氣分析](https://jasonchiu1984.github.io/rust-note/#field/l03) | 臺北逐時預報、溫度區間與累計降水 |
+| [Modbus TCP](https://jasonchiu1984.github.io/rust-note/#field/l04) | 功能碼 03、MBAP、例外回覆與本機讀取 |
+| [OPC UA](https://jasonchiu1984.github.io/rust-note/#field/l05) | ACK 封包、名稱空間、節點讀取、品質與時間戳記 |
+
 ## 互動教室
 
 下載儲存庫的 ZIP 並完整解壓，雙擊根目錄的 `index.html` 即可上課。要使用靜態版與 PDF，請開啟 `library.html`。若行動裝置的檔案預覽限制 JavaScript，請在電腦的瀏覽器開啟互動版。
@@ -24,6 +38,7 @@
 ```sh
 python3 -m pip install lxml==6.1.1 Pygments==2.21.0
 python3 learn/build.py
+python3 learn/studio/catalog.py
 python3 -m http.server 8000 --bind 127.0.0.1
 ```
 
@@ -36,7 +51,7 @@ python3 learn/acceptance/run.py
 python3 learn/test_site.py
 ```
 
-[本輪 20 項評分與複驗紀錄](learn/RECHECK.md) · [上一輪校閱](learn/REVIEW.md)
+[編輯器與新實作課的 20 項校閱](learn/studio/REVIEW.md) · [互動教室複驗](learn/RECHECK.md) · [初次校閱](learn/REVIEW.md)
 
 ## 開始閱讀
 
