@@ -111,6 +111,10 @@ def main():
     elif path.name == "verify.sh":
         run(["sh", "verify.sh"])
     elif lang == ".py":
+        if key == "c41" and "HARBOR_ONLINE" in os.environ:
+            # This verifier builds three throw-away Go commands, none of
+            # which is debugged with DWARF. Keep symbols and panic locations.
+            os.environ["GOFLAGS"] = "-ldflags=-w"
         run(["python3", str(path)], text=stdin)
     elif lang == ".go":
         run(["go", "run", str(path)], text=stdin)
@@ -118,6 +122,12 @@ def main():
         run(["cargo", "run", "--quiet", "--locked", "--example", path.stem], text=stdin)
     elif path.parent.name == "tests":
         run(["cargo", "test", "--locked", "--test", path.stem])
+    elif not original and lang == ".rs" and "HARBOR_ONLINE" in os.environ:
+        # Cargo's default selection also links all 17 standalone examples.
+        # While editing the library, run the same unit, integration and doc
+        # suites without linking those unrelated executables. c30 checks all.
+        run(["cargo", "test", "--locked", "--lib", "--bins", "--tests"])
+        run(["cargo", "test", "--locked", "--doc"])
     else:
         run(["cargo", "test", "--locked"])
 
