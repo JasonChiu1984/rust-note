@@ -56,17 +56,12 @@ def main():
     # artifacts. Edits use a per-job target so restoring the original cannot
     # accidentally execute a newer binary compiled from an old edit.
     if not path.exists() or path.read_text() != request["code"]:
-        if "HARBOR_ONLINE" in os.environ and path.suffix in {
-            ".rs",
-            ".toml",
-            ".sql",
-            ".sh",
-            ".py",
-        }:
-            if path.suffix != ".py" or key in {"c41", "c45"}:
-                target = Path(os.environ["TMPDIR"]) / "target"
-                shutil.copytree(os.environ["CARGO_TARGET_DIR"], target, symlinks=True)
-                os.environ["CARGO_TARGET_DIR"] = str(target)
+        if "HARBOR_ONLINE" in os.environ and (
+            path.suffix in {".rs", ".toml", ".sql", ".sh"} or key in {"c41", "c45"}
+        ):
+            target = Path(os.environ["TMPDIR"]) / "target"
+            shutil.copytree(os.environ["CARGO_TARGET_DIR"], target, symlinks=True)
+            os.environ["CARGO_TARGET_DIR"] = str(target)
         path.write_text(request["code"])
     if key.startswith(("s44", "s45")):
         Path("atlas/other.txt").write_text("A區\n")
