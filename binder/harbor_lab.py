@@ -1,7 +1,6 @@
 """Jupyter Server extension inside a single reader's disposable Binder pod."""
 
 import asyncio
-import json
 import os
 import shutil
 import signal
@@ -9,18 +8,20 @@ import sys
 import tempfile
 from pathlib import Path
 
+from container import lesson_paths
 from jupyter_server.base.handlers import APIHandler
 from jupyter_server.utils import url_path_join
 from tornado.web import HTTPError
 
 HERE = Path(__file__).parent
-PATHS = json.loads((HERE / "paths.json").read_text())
+PATHS = lesson_paths()
 ENV = {
     k: v
     for k, v in os.environ.items()
     if k
     in {
         "HOME",
+        "HARBOR_ONLINE",
         "PATH",
         "LANG",
         "RUSTUP_HOME",
@@ -89,6 +90,8 @@ class Runner(APIHandler):
 
     async def post(self, job):
         state = self.authorize_job()
+        if state["id"] == job:
+            return self.finish({"running": True})
         if state["task"] and not state["task"].done():
             raise HTTPError(409)
         if len(self.request.body) > 128000:
@@ -108,6 +111,11 @@ class Runner(APIHandler):
         state = self.authorize_job()
         if state["id"] != job:
             raise HTTPError(404)
+        if not state["task"].done() and self.get_argument("wait", "") == "1":
+            # A dropped HTTP request must not cancel the computation.
+            await asyncio.wait({state["task"]}, timeout=4)
+            if state["id"] != job:
+                raise HTTPError(404)
         if not state["task"].done():
             return self.finish({"running": True})
         try:

@@ -1,0 +1,30 @@
+[package]
+name = "field-labs"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+scraper = "0.24"
+url = "2"
+
+[[bin]]
+name = "l01"
+path = "l01.rs"
+
+[[bin]]
+name = "l02"
+path = "l02.rs"
+
+[[bin]]
+name = "l03"
+path = "l03.rs"
+
+[[bin]]
+name = "l04"
+path = "l04.rs"
+
+[[bin]]
+name = "l05"
+path = "l05.rs"

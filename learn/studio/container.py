@@ -1,6 +1,8 @@
 """Only run as the entry point of the disposable, offline image."""
 
 import json
+import os
+import shutil
 import socket
 import subprocess as sp
 import sys
@@ -17,7 +19,7 @@ def run(argv, cwd=".", text=""):
 
 def http_demo(test):
     run(["cargo", "build", "--locked", "--bin", "harbor"])
-    server = sp.Popen(["/home/student/target/debug/harbor"])
+    server = sp.Popen([Path(os.environ["CARGO_TARGET_DIR"]) / "debug/harbor"])
     try:
         for _ in range(100):
             try:
@@ -35,13 +37,39 @@ def http_demo(test):
         server.wait(timeout=5)
 
 
+def lesson_paths():
+    paths = json.loads(Path("/runner/paths.json").read_text())
+    if "HARBOR_ONLINE" in os.environ:
+        for n in range(1, 6):
+            for lang in ("py", "go", "rs"):
+                paths[f"l{n:02}{lang}"] = f"labs/l{n:02}.{lang}"
+    return paths
+
+
 def main():
     request = json.load(sys.stdin)
-    paths = json.loads(Path("/runner/paths.json").read_text())
+    paths = lesson_paths()
     key = request["key"]
     path = Path(paths[key])
     path.parent.mkdir(exist_ok=True)
-    path.write_text(request["code"])
+    # Preserve mtimes of unmodified sources. Cargo can reuse the prebuilt
+    # artifacts. Edits use a per-job target so restoring the original cannot
+    # accidentally execute a newer binary compiled from an old edit.
+    if not path.exists() or path.read_text() != request["code"]:
+        if "HARBOR_ONLINE" in os.environ and path.suffix in {
+            ".rs",
+            ".toml",
+            ".sql",
+            ".sh",
+            ".py",
+        }:
+            if path.suffix != ".py" or key in {"c41", "c45"}:
+                target = Path(os.environ["TMPDIR"]) / "target"
+                shutil.copytree(os.environ["CARGO_TARGET_DIR"], target, symlinks=True)
+                os.environ["CARGO_TARGET_DIR"] = str(target)
+        path.write_text(request["code"])
+    if key.startswith(("s44", "s45")):
+        Path("atlas/other.txt").write_text("A區\n")
     lang = path.suffix
     stdin = request.get("stdin", "")
     if key[0] == "s":
@@ -72,6 +100,8 @@ def main():
         run(cmd + [request.get("arg", "")], "modules", stdin)
     elif key in ("c26", "c45"):
         http_demo(key == "c45")
+    elif path.parent.name == "labs" and lang == ".rs":
+        run(["cargo", "run", "--quiet", "--locked", "--bin", path.stem], "labs", stdin)
     elif path.name == "verify.sh":
         run(["sh", "verify.sh"])
     elif lang == ".py":

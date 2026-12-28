@@ -14,12 +14,15 @@ RUN rustup component add rustfmt clippy && \
 ENV HOME=/home/student USER=student
 USER student
 COPY --chown=1000:1000 interactive/harbor /lab
+COPY --chown=1000:1000 learn/studio/labs /lab/labs
 WORKDIR /lab
-RUN cargo fetch --locked && (cd modules && cargo fetch --locked && go mod download)
+RUN cargo fetch --locked && (cd atlas && cargo fetch --locked) && (cd labs && cargo fetch --locked) && (cd modules && cargo fetch --locked && go mod download)
 ENV CARGO_NET_OFFLINE=true GOPROXY=off GOTOOLCHAIN=local
 RUN cargo build --locked --tests --examples --bins && cargo clippy --locked --all-targets && \
-    cargo build --locked --manifest-path modules/Cargo.toml --bins && (cd modules && go build ./...)
+    cargo build --locked --manifest-path modules/Cargo.toml --bins && (cd modules && go build ./...) && \
+    (cd labs && cargo build --locked --bins) && (cd atlas && cargo test --locked --no-run --test s50)
 COPY learn/studio/paths.json learn/studio/container.py binder/harbor_lab.py /runner/
+ENV HARBOR_ONLINE=1
 COPY binder/harbor_lab.json /usr/local/etc/jupyter/jupyter_server_config.d/harbor_lab.json
 ENV PYTHONPATH=/runner
 WORKDIR /home/student
