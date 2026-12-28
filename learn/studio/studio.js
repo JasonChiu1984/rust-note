@@ -149,6 +149,10 @@ const Studio = (() => {
       return '分母是零。請先判斷分母，再進行除法。'
     const rules = [
       [
+        /教室暫存空間不足|No space left on device|Disk quota exceeded/i,
+        '教室的儲存空間已用完。請先下載草稿，再重新整理網頁建立新教室。',
+      ],
+      [
         /invalid table header/i,
         'TOML 表頭格式不符。請檢查表頭的左右中括號，若缺少結尾請補上 ]，例如 [toolchain]。',
       ],
@@ -472,7 +476,7 @@ const Studio = (() => {
     }
     function inform(msg, cls = '') {
       if (status()) {
-        status().textContent = msg
+        if (status().textContent !== msg) status().textContent = msg
         status().className = 'verdict ' + cls
       }
     }
@@ -609,11 +613,15 @@ const Studio = (() => {
           }
         }
       }
-    function cancel() {
+    function cancel(expired = false) {
       const onlyWarm = warming && !job
       abortWarm()
       stop()
       meterEnd()
+      if (expired === true) {
+        buttons(false)
+        return
+      }
       if (onlyWarm) {
         buttons(false)
         inform('已停止啟動教室，程式尚未送出。')
@@ -719,7 +727,7 @@ const Studio = (() => {
       $('#terminal').replaceChildren()
       const expire = () => {
         if (job !== ctrl) return
-        cancel()
+        cancel(true)
         inform(
           usingCloud
             ? 'Binder 等待逾時。請確認網路，稍後再次執行。'
@@ -731,16 +739,7 @@ const Studio = (() => {
       }
       let timeout = setTimeout(expire, usingCloud ? 900000 : local ? 190000 : 65000)
       if (warming) report(warming.phase + ' · 就緒後執行')
-      else
-        report(
-          usingCloud
-            ? '正在連接 Binder'
-            : local
-              ? '正在建立隔離容器…'
-              : python
-                ? '載入 Python 執行環境…'
-                : '正在編譯與執行…',
-        )
+      else if (local) report('正在建立隔離容器…')
       try {
         let result
         if (local) {
@@ -782,7 +781,8 @@ const Studio = (() => {
           )
         } else result = await Playground.remote(request, signal, report)
         if (job === ctrl) {
-          report('正在整理結果', 3)
+          stage = bar.value = 3
+          updateTime()
           show(result)
           if (browserPython && !backup) {
             // Skip speculative startup if the learner immediately leaves the lesson.
@@ -831,7 +831,7 @@ const Studio = (() => {
     }
     $('#execute').onclick = () => run()
     if (fallback) $('#useBinder').onclick = () => run(true)
-    $('#stopRun').onclick = cancel
+    $('#stopRun').onclick = () => cancel()
     const shortcut = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.isComposing) {
         e.preventDefault()

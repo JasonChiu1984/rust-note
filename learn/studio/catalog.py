@@ -79,7 +79,7 @@ def sources():
             )
         if entry["lang"] == "go" and "go-sqlite3" in entry["code"]:
             entry["cloud"] = (
-                "使用 CGO 與 SQLite 原生驅動。執行 go run ./"
+                "使用 CGO 與 SQLite 原生驅動。原始範例直接啟動預編譯版本，修改後執行 go run ./"
                 + key[:3]
                 + "，帶入上方參數。"
             )
