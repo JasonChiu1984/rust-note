@@ -55,6 +55,10 @@ def sources():
             entry["cloud"] = (
                 "以目前檔案替換專案原檔，執行 cargo test --locked。其餘檔案沿用教材版本。"
             )
+            if entry["lang"] == "rs":
+                entry["cloud"] = (
+                    "執行專案測試。修改後分開跑單元、整合與文件測試，略過獨立範例的連結。要一併建置範例，請用第 30 課的 verify.sh。"
+                )
         if key in {"c27", "c28", "c29"}:
             entry["cloud"] = (
                 "單獨執行這組測試 · cargo test --locked --test " + Path(name).stem

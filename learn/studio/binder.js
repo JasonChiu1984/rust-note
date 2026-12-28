@@ -2,7 +2,7 @@
 // A launch token belongs to one disposable Binder server. Never put it in a
 // query string, a draft, an error message, or a shared site configuration.
 const HarborOnline = (() => {
-  const revision = 'f862e8076ec3d03c1b438a533e9a74424d34d508'
+  const revision = 'dd07807bc2cbaad94b01fb48954fa0497db1f970'
   const build = '/build/gh/JasonChiu1984/rust-note/' + revision
   const phases = {
     waiting: '等待 Binder 分配資源',
