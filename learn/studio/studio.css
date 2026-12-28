@@ -408,7 +408,7 @@
   accent-color: var(--green);
 }
 #warm, #fallback { margin-bottom: 12px; }
-#warm[hidden], #runProgress[hidden] { display:none; }
+#warm[hidden], #usePlay[hidden], #runProgress[hidden] { display:none; }
 #fallback { padding: 12px; background: var(--soft); font-size: 14px; }
 .runbox .boost {
   display: flex;

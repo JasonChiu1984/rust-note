@@ -33,6 +33,7 @@ def check(p, site):
           'abort',()=>reject(opts.signal.reason),{once:true}))
         if(u.pathname.startsWith('/build/')){
           probe.builds.push(u.host)
+          if(probe.mode==='unavailable')return new Response('',{status:503})
           if(probe.builds.length===1)return hang()
           return new Response('data: null\\n\\ndata: '+JSON.stringify({
             phase:'ready',url:'https://gesis.mybinder.org/user/probe/',token:'example'
@@ -46,6 +47,10 @@ def check(p, site):
             return Response.json({ok:true,out:'resumed'})
           }
           return Response.json({running:false})
+        }
+        if(u.host==='play.rust-lang.org'){
+          probe.compiles++
+          return Response.json({success:true,stdout:'native fallback',stderr:''})
         }
         if(u.host==='play.golang.org'){
           probe.compiles++
@@ -81,7 +86,19 @@ def check(p, site):
     p.click("#stopRun")
     p.wait_for_timeout(1500)
     assert p.evaluate("probe.compiles") == 1
-    p.evaluate("Studio.open('l04net')")
+    p.evaluate("reset('unavailable'); Studio.open('m07')")
+    assert p.is_hidden("#usePlay")
+    p.click("#warm")
+    p.wait_for_selector("#usePlay", timeout=10000)
+    assert p.evaluate(
+        "new Set(probe.builds).size===2 && !probe.jobs.length && !probe.compiles"
+    )
+    p.click("#usePlay")
+    p.wait_for_selector("#execute:enabled")
+    assert p.inner_text("#stdout") == "native fallback"
+    assert p.evaluate("probe.compiles===1 && !probe.jobs.length")
+    assert not p.is_checked("#preferNative")
+    p.evaluate("reset('timeout'); Studio.open('l04net')")
     p.click("#warm")
     probe = run()
     assert len(set(probe["builds"])) == 2

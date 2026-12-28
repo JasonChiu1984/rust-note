@@ -426,6 +426,7 @@ const Studio = (() => {
       (!local && !cloud
         ? '<div id="fallback" hidden><p>可改送程式與輸入至 mybinder.org，在臨時教室執行完整專案。首次啟動可能需要數分鐘，測試數和套件版本可能不同。請勿送出機密。</p><button class="btn alt" id="useBinder">改用 Binder 執行</button></div>'
         : '') +
+      (native ? '<button class="btn alt" id="usePlay" hidden>改送至 Rust Playground 執行</button>' : '') +
       '<div id="terminal"></div>' +
       (local
         ? ''
@@ -460,6 +461,13 @@ const Studio = (() => {
       bar = $('#runProgress')
     const warmButton = $('#warm')
     const fallback = $('#fallback')
+    const usePlay = $('#usePlay')
+    if (usePlay)
+      usePlay.onclick = () => {
+        if (job || warming) return
+        preferNative = useNative.checked = false
+        run()
+      }
     const browserPython = python && !cloud && !local
     if (browserPython) BrowserPython.warm(key)
     if (!local && !cloud && !python)
@@ -613,7 +621,10 @@ const Studio = (() => {
       $('#stopRun').disabled = !running && !warming
       if (warmButton) warmButton.hidden = running || !!warming || HarborOnline.connected()
       if (!running) checkFreshness()
-      if (fallback && running) fallback.hidden = true
+      if (running || warming) {
+        if (fallback) fallback.hidden = true
+        if (usePlay) usePlay.hidden = true
+      }
     }
     function abortWarm() {
       warming?.ctrl.abort()
@@ -640,7 +651,10 @@ const Studio = (() => {
           await pending
           if (active && !job && warming?.ctrl === ctrl) inform('教室已就緒，可直接執行。', 'ok')
         } catch (e) {
-          if (active && !job && warming?.ctrl === ctrl) inform('教室啟動失敗。' + e.message, 'bad')
+          if (active && !job && warming?.ctrl === ctrl) {
+            inform('教室啟動失敗。' + e.message + '。尚未送出程式。', 'bad')
+            if (usePlay) usePlay.hidden = false
+          }
         } finally {
           clearTimeout(timer)
           if (active && warming?.ctrl === ctrl) {
@@ -870,6 +884,8 @@ const Studio = (() => {
               : ''
           inform(tip + advice + stopInfo, 'bad')
           if (fallback && !usingCloud) fallback.hidden = false
+          // Never suggest a second submission when a Binder job may be running.
+          if (usePlay && usingCloud && stage === 1) usePlay.hidden = false
           if (innerWidth < 820)
             (fallback && !fallback.hidden ? fallback : status()).scrollIntoView({ block: 'nearest' })
         }
