@@ -40,14 +40,16 @@ ENV = {
 
 
 async def execute(body):
-    with tempfile.TemporaryDirectory() as parent:
+    # Keep source and compiler output on the same user workspace volume.
+    # go run and migration/verify.py both build short-lived executables.
+    with tempfile.TemporaryDirectory(dir=Path.home(), prefix="harbor-") as parent:
         cwd = shutil.copytree("/lab", Path(parent) / "lesson")
         proc = await asyncio.create_subprocess_exec(
             sys.executable,
             "-I",
             HERE / "container.py",
             cwd=cwd,
-            env=ENV,
+            env={**ENV, "TMPDIR": parent},
             start_new_session=True,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
@@ -122,7 +124,9 @@ class Runner(APIHandler):
 
     async def delete(self, job):
         state = self.authorize_job()
-        if state["id"] == job:
+        if state["id"] != job:
+            raise HTTPError(404)
+        if not state["task"].done():
             state["task"].cancel()
             await asyncio.gather(state["task"], return_exceptions=True)
         self.finish({"running": False})
