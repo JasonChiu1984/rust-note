@@ -3,8 +3,10 @@
 import argparse
 import json
 import re
+from pathlib import Path
 
 from audit import HERE, ITEMS, versions
+from check_variants import CASES, test_result
 
 ATLAS = json.loads(
     (HERE.parents[1] / "interactive/harbor/atlas/expected.json").read_text()
@@ -162,6 +164,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", nargs="+")
     parser.add_argument(
+        "--variants",
+        type=Path,
+        help="Also verify all three language versions of each lesson change",
+    )
+    parser.add_argument(
         "--partial", action="store_true", help="Check only complete three-run records"
     )
     args = parser.parse_args()
@@ -169,6 +176,29 @@ if __name__ == "__main__":
     keys = [k for k in ITEMS if not args.partial or len(records.get(k, {})) == 3]
     issues = validate(records, keys)
     print(len(keys), "examples,", len(issues), "failed checks")
+    if args.variants:
+        changes = {}
+        for line in args.variants.read_text(encoding="utf-8").splitlines():
+            r = json.loads(line)
+            changes[r["key"], r["case"]] = r
+        previous = len(issues)
+        for num, case in enumerate(CASES, 1):
+            i = case["group"]
+            for j, lang in enumerate(("py", "go", "rs")):
+                k = f"s{i:02}" + lang
+                value = case["expected"]
+                try:
+                    test_result(
+                        i,
+                        j,
+                        changes[k, num],
+                        value[j] if isinstance(value, list) else value,
+                    )
+                except (AssertionError, KeyError) as e:
+                    issues.append((k, num, str(e)))
+        print(
+            3 * len(CASES), "lesson changes,", len(issues) - previous, "failed checks"
+        )
     for failure in issues:
         print(*failure)
     raise SystemExit(int(bool(issues) or not keys))

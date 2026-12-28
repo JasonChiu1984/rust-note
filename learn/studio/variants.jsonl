@@ -1,0 +1,225 @@
+{"case":1,"key":"s01go","phase":"variant","seconds":1.5,"status":"執行成功","out":"5\n","err":"","tip":"","line":0}
+{"case":1,"key":"s01py","phase":"variant","seconds":5.62,"status":"執行成功","out":"5\n","err":"","tip":"","line":0}
+{"case":1,"key":"s01rs","phase":"variant","seconds":1.51,"status":"執行成功","out":"5\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.52s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":2,"key":"s02go","phase":"variant","seconds":1.46,"status":"執行成功","out":"3\n","err":"","tip":"","line":0}
+{"case":2,"key":"s02py","phase":"variant","seconds":5.75,"status":"執行成功","out":"3\n","err":"","tip":"","line":0}
+{"case":2,"key":"s02rs","phase":"variant","seconds":2.31,"status":"執行成功","out":"3\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.53s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":3,"key":"s03go","phase":"variant","seconds":1.44,"status":"執行成功","out":"2147483648\n","err":"","tip":"","line":0}
+{"case":3,"key":"s03py","phase":"variant","seconds":4.64,"status":"執行成功","out":"2147483648\n","err":"","tip":"","line":0}
+{"case":3,"key":"s03rs","phase":"variant","seconds":2.0,"status":"執行成功","out":"2147483648\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.52s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":4,"key":"s04go","phase":"variant","seconds":1.82,"status":"執行成功","out":"0\n","err":"","tip":"","line":0}
+{"case":4,"key":"s04py","phase":"variant","seconds":5.15,"status":"執行成功","out":"0\n","err":"","tip":"","line":0}
+{"case":4,"key":"s04rs","phase":"variant","seconds":1.62,"status":"執行成功","out":"0\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.51s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":5,"key":"s05go","phase":"variant","seconds":1.57,"status":"執行成功","out":"2 5\n","err":"","tip":"","line":0}
+{"case":5,"key":"s05py","phase":"variant","seconds":4.05,"status":"執行成功","out":"2 5\n","err":"","tip":"","line":0}
+{"case":5,"key":"s05rs","phase":"variant","seconds":2.13,"status":"執行成功","out":"2 5\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.51s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":6,"key":"s06go","phase":"variant","seconds":1.97,"status":"執行成功","out":"deny\n","err":"","tip":"","line":0}
+{"case":7,"key":"s06go","phase":"variant","seconds":0.96,"status":"執行成功","out":"deny\n","err":"","tip":"","line":0}
+{"case":8,"key":"s06go","phase":"variant","seconds":1.5,"status":"執行成功","out":"allow\n","err":"","tip":"","line":0}
+{"case":9,"key":"s06go","phase":"variant","seconds":1.07,"status":"執行成功","out":"deny\n","err":"","tip":"","line":0}
+{"case":6,"key":"s06py","phase":"variant","seconds":5.53,"status":"執行成功","out":"deny\n","err":"","tip":"","line":0}
+{"case":7,"key":"s06py","phase":"variant","seconds":5.68,"status":"執行成功","out":"deny\n","err":"","tip":"","line":0}
+{"case":8,"key":"s06py","phase":"variant","seconds":5.74,"status":"執行成功","out":"allow\n","err":"","tip":"","line":0}
+{"case":9,"key":"s06py","phase":"variant","seconds":5.88,"status":"執行成功","out":"deny\n","err":"","tip":"","line":0}
+{"case":6,"key":"s06rs","phase":"variant","seconds":2.09,"status":"執行成功","out":"deny\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.50s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":7,"key":"s06rs","phase":"variant","seconds":2.02,"status":"執行成功","out":"deny\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.52s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":8,"key":"s06rs","phase":"variant","seconds":2.0,"status":"執行成功","out":"allow\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.50s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":9,"key":"s06rs","phase":"variant","seconds":2.01,"status":"執行成功","out":"deny\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.55s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":10,"key":"s07go","phase":"variant","seconds":1.41,"status":"執行成功","out":"0\n","err":"","tip":"","line":0}
+{"case":10,"key":"s07py","phase":"variant","seconds":5.63,"status":"執行成功","out":"0\n","err":"","tip":"","line":0}
+{"case":10,"key":"s07rs","phase":"variant","seconds":2.19,"status":"執行成功","out":"0\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.51s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":11,"key":"s08go","phase":"variant","seconds":1.54,"status":"執行成功","out":"0\n","err":"","tip":"","line":0}
+{"case":11,"key":"s08py","phase":"variant","seconds":5.07,"status":"執行成功","out":"0\n","err":"","tip":"","line":0}
+{"case":11,"key":"s08rs","phase":"variant","seconds":2.09,"status":"執行成功","out":"0\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.53s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":12,"key":"s09go","phase":"variant","seconds":0.95,"status":"執行成功","out":"10\n","err":"","tip":"","line":0}
+{"case":12,"key":"s09py","phase":"variant","seconds":4.73,"status":"執行成功","out":"10\n","err":"","tip":"","line":0}
+{"case":12,"key":"s09rs","phase":"variant","seconds":2.02,"status":"執行成功","out":"10\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.53s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":13,"key":"s10go","phase":"variant","seconds":1.04,"status":"執行成功","out":"0\n","err":"","tip":"","line":0}
+{"case":14,"key":"s10go","phase":"variant","seconds":1.66,"status":"執行成功","out":"0 3\n","err":"","tip":"","line":0}
+{"case":15,"key":"s10go","phase":"variant","seconds":0.9,"status":"執行成功","out":"0 0\n","err":"","tip":"","line":0}
+{"case":13,"key":"s10py","phase":"variant","seconds":5.14,"status":"執行成功","out":"0\n","err":"","tip":"","line":0}
+{"case":14,"key":"s10py","phase":"variant","seconds":5.03,"status":"執行成功","out":"0 3\n","err":"","tip":"","line":0}
+{"case":15,"key":"s10py","phase":"variant","seconds":4.78,"status":"執行成功","out":"0 0\n","err":"","tip":"","line":0}
+{"case":13,"key":"s10rs","phase":"variant","seconds":2.21,"status":"執行成功","out":"0\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.53s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":14,"key":"s10rs","phase":"variant","seconds":1.97,"status":"執行成功","out":"0 3\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.58s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":15,"key":"s10rs","phase":"variant","seconds":2.21,"status":"執行成功","out":"0 0\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.54s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":16,"key":"s11go","phase":"variant","seconds":0.96,"status":"執行成功","out":"1\n","err":"","tip":"","line":0}
+{"case":16,"key":"s11py","phase":"variant","seconds":4.49,"status":"執行成功","out":"1\n","err":"","tip":"","line":0}
+{"case":16,"key":"s11rs","phase":"variant","seconds":1.95,"status":"執行成功","out":"1\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.56s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":17,"key":"s12go","phase":"variant","seconds":0.97,"status":"執行成功","out":"n=-4\n","err":"","tip":"","line":0}
+{"case":17,"key":"s12py","phase":"variant","seconds":2.91,"status":"執行成功","out":"n=-4\n","err":"","tip":"","line":0}
+{"case":17,"key":"s12rs","phase":"variant","seconds":2.0,"status":"執行成功","out":"n=-4\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.52s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":18,"key":"s13go","phase":"variant","seconds":1.02,"status":"執行成功","out":"invalid\n","err":"","tip":"","line":0}
+{"case":19,"key":"s13go","phase":"variant","seconds":1.5,"status":"執行成功","out":"invalid\n","err":"","tip":"","line":0}
+{"case":18,"key":"s13py","phase":"variant","seconds":2.92,"status":"執行成功","out":"invalid\n","err":"","tip":"","line":0}
+{"case":19,"key":"s13py","phase":"variant","seconds":3.01,"status":"執行成功","out":"42\n","err":"","tip":"","line":0}
+{"case":18,"key":"s13rs","phase":"variant","seconds":2.14,"status":"執行成功","out":"invalid\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.57s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":19,"key":"s13rs","phase":"variant","seconds":6.67,"status":"執行成功","out":"invalid\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.53s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":20,"key":"s14go","phase":"variant","seconds":1.6,"status":"執行成功","out":"SKU-0\n","err":"","tip":"","line":0}
+{"case":20,"key":"s14py","phase":"variant","seconds":2.91,"status":"執行成功","out":"SKU-0\n","err":"","tip":"","line":0}
+{"case":20,"key":"s14rs","phase":"variant","seconds":1.6,"status":"執行成功","out":"SKU-0\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.54s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":21,"key":"s15go","phase":"variant","seconds":1.0,"status":"執行成功","out":"4\n","err":"","tip":"","line":0}
+{"case":21,"key":"s15py","phase":"variant","seconds":3.48,"status":"執行成功","out":"4\n","err":"","tip":"","line":0}
+{"case":21,"key":"s15rs","phase":"variant","seconds":1.94,"status":"執行成功","out":"4\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.49s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":22,"key":"s16go","phase":"variant","seconds":0.93,"status":"執行成功","out":"2\n","err":"","tip":"","line":0}
+{"case":23,"key":"s16go","phase":"variant","seconds":1.43,"status":"執行成功","out":"3\n","err":"","tip":"","line":0}
+{"case":22,"key":"s16py","phase":"variant","seconds":2.89,"status":"執行成功","out":"2\n","err":"","tip":"","line":0}
+{"case":23,"key":"s16py","phase":"variant","seconds":3.44,"status":"執行成功","out":"3\n","err":"","tip":"","line":0}
+{"case":22,"key":"s16rs","phase":"variant","seconds":1.63,"status":"執行成功","out":"2\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.52s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":23,"key":"s16rs","phase":"variant","seconds":1.73,"status":"執行成功","out":"3\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.53s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":24,"key":"s17go","phase":"variant","seconds":1.54,"status":"執行成功","out":"3\n","err":"","tip":"","line":0}
+{"case":25,"key":"s17go","phase":"variant","seconds":1.2,"status":"執行成功","out":"4\n","err":"","tip":"","line":0}
+{"case":24,"key":"s17py","phase":"variant","seconds":2.9,"status":"執行成功","out":"3\n","err":"","tip":"","line":0}
+{"case":25,"key":"s17py","phase":"variant","seconds":2.87,"status":"執行成功","out":"4\n","err":"","tip":"","line":0}
+{"case":24,"key":"s17rs","phase":"variant","seconds":1.46,"status":"執行成功","out":"3\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.54s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":25,"key":"s17rs","phase":"variant","seconds":2.05,"status":"執行成功","out":"4\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.51s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":26,"key":"s18go","phase":"variant","seconds":0.74,"status":"執行成功","out":"\n","err":"","tip":"","line":0}
+{"case":27,"key":"s18go","phase":"variant","seconds":0.21,"status":"執行成功","out":"3\n","err":"","tip":"","line":0}
+{"case":26,"key":"s18py","phase":"variant","seconds":5.6,"status":"執行成功","out":"\n","err":"","tip":"","line":0}
+{"case":27,"key":"s18py","phase":"variant","seconds":3.45,"status":"執行成功","out":"1\n","err":"","tip":"","line":0}
+{"case":26,"key":"s18rs","phase":"variant","seconds":2.23,"status":"執行成功","out":"\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.54s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":27,"key":"s18rs","phase":"variant","seconds":1.94,"status":"執行成功","out":"3\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.55s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":28,"key":"s19go","phase":"variant","seconds":1.37,"status":"執行成功","out":"0\n","err":"","tip":"","line":0}
+{"case":28,"key":"s19py","phase":"variant","seconds":2.9,"status":"執行成功","out":"0\n","err":"","tip":"","line":0}
+{"case":28,"key":"s19rs","phase":"variant","seconds":1.52,"status":"執行成功","out":"0\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.51s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":29,"key":"s20go","phase":"variant","seconds":1.44,"status":"執行成功","out":"2\n","err":"","tip":"","line":0}
+{"case":30,"key":"s20go","phase":"variant","seconds":0.89,"status":"執行成功","out":"3\n","err":"","tip":"","line":0}
+{"case":29,"key":"s20py","phase":"variant","seconds":2.9,"status":"執行成功","out":"2\n","err":"","tip":"","line":0}
+{"case":30,"key":"s20py","phase":"variant","seconds":3.92,"status":"執行成功","out":"3\n","err":"","tip":"","line":0}
+{"case":29,"key":"s20rs","phase":"variant","seconds":1.96,"status":"執行成功","out":"2\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.52s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":30,"key":"s20rs","phase":"variant","seconds":1.82,"status":"執行成功","out":"3\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.53s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":31,"key":"s21go","phase":"variant","seconds":1.01,"status":"執行成功","out":"3\n","err":"","tip":"","line":0}
+{"case":32,"key":"s21go","phase":"variant","seconds":1.47,"status":"執行成功","out":"4\n","err":"","tip":"","line":0}
+{"case":31,"key":"s21py","phase":"variant","seconds":3.4,"status":"執行成功","out":"3\n","err":"","tip":"","line":0}
+{"case":32,"key":"s21py","phase":"variant","seconds":3.42,"status":"執行成功","out":"4\n","err":"","tip":"","line":0}
+{"case":31,"key":"s21rs","phase":"variant","seconds":1.99,"status":"執行成功","out":"3\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.50s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":32,"key":"s21rs","phase":"variant","seconds":1.92,"status":"執行成功","out":"4\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.53s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":33,"key":"s22go","phase":"variant","seconds":0.86,"status":"執行成功","out":"none\n","err":"","tip":"","line":0}
+{"case":34,"key":"s22go","phase":"variant","seconds":0.91,"status":"執行成功","out":"0\n","err":"","tip":"","line":0}
+{"case":33,"key":"s22py","phase":"variant","seconds":2.91,"status":"執行成功","out":"none\n","err":"","tip":"","line":0}
+{"case":34,"key":"s22py","phase":"variant","seconds":2.93,"status":"執行成功","out":"0\n","err":"","tip":"","line":0}
+{"case":33,"key":"s22rs","phase":"variant","seconds":1.9,"status":"執行成功","out":"none\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.52s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":34,"key":"s22rs","phase":"variant","seconds":1.96,"status":"執行成功","out":"0\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.52s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":35,"key":"s23go","phase":"variant","seconds":0.86,"status":"執行成功","out":"7\n","err":"","tip":"","line":0}
+{"case":36,"key":"s23go","phase":"variant","seconds":0.84,"status":"執行成功","out":"99\n","err":"","tip":"","line":0}
+{"case":35,"key":"s23py","phase":"variant","seconds":2.92,"status":"執行成功","out":"7\n","err":"","tip":"","line":0}
+{"case":36,"key":"s23py","phase":"variant","seconds":2.93,"status":"執行成功","out":"3\n","err":"","tip":"","line":0}
+{"case":35,"key":"s23rs","phase":"variant","seconds":1.87,"status":"執行成功","out":"7\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.52s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":36,"key":"s23rs","phase":"variant","seconds":2.01,"status":"執行成功","out":"99\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.52s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":37,"key":"s24go","phase":"variant","seconds":1.52,"status":"執行成功","out":"0:A\n1:A\n","err":"","tip":"","line":0}
+{"case":37,"key":"s24py","phase":"variant","seconds":2.9,"status":"執行成功","out":"0:A\n1:A\n","err":"","tip":"","line":0}
+{"case":37,"key":"s24rs","phase":"variant","seconds":2.39,"status":"執行成功","out":"0:A\n1:A\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.49s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":38,"key":"s25go","phase":"variant","seconds":0.16,"status":"執行成功","out":"\n","err":"","tip":"","line":0}
+{"case":39,"key":"s25go","phase":"variant","seconds":0.31,"status":"執行成功","out":"2\n","err":"","tip":"","line":0}
+{"case":38,"key":"s25py","phase":"variant","seconds":5.29,"status":"執行成功","out":"\n","err":"","tip":"","line":0}
+{"case":39,"key":"s25py","phase":"variant","seconds":4.15,"status":"執行成功","out":"2\n","err":"","tip":"","line":0}
+{"case":38,"key":"s25rs","phase":"variant","seconds":1.92,"status":"執行成功","out":"\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.57s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":39,"key":"s25rs","phase":"variant","seconds":1.66,"status":"執行成功","out":"2\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.58s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":40,"key":"s26go","phase":"variant","seconds":1.89,"status":"執行成功","out":"1 2 2\n","err":"","tip":"","line":0}
+{"case":40,"key":"s26py","phase":"variant","seconds":3.47,"status":"執行成功","out":"1 2 2\n","err":"","tip":"","line":0}
+{"case":40,"key":"s26rs","phase":"variant","seconds":1.87,"status":"執行成功","out":"1 2 2\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.58s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":41,"key":"s27go","phase":"variant","seconds":0.87,"status":"執行成功","out":"0\n","err":"","tip":"","line":0}
+{"case":41,"key":"s27py","phase":"variant","seconds":2.89,"status":"執行成功","out":"0\n","err":"","tip":"","line":0}
+{"case":41,"key":"s27rs","phase":"variant","seconds":1.88,"status":"執行成功","out":"0\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.54s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":42,"key":"s28go","phase":"variant","seconds":0.84,"status":"執行成功","out":"2 9\n","err":"","tip":"","line":0}
+{"case":43,"key":"s28go","phase":"variant","seconds":0.85,"status":"執行成功","out":"3 3\n","err":"","tip":"","line":0}
+{"case":42,"key":"s28py","phase":"variant","seconds":2.88,"status":"執行成功","out":"2 9\n","err":"","tip":"","line":0}
+{"case":43,"key":"s28py","phase":"variant","seconds":2.89,"status":"執行成功","out":"3 3\n","err":"","tip":"","line":0}
+{"case":42,"key":"s28rs","phase":"variant","seconds":1.89,"status":"執行成功","out":"2 9\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.59s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":43,"key":"s28rs","phase":"variant","seconds":1.86,"status":"執行成功","out":"3 3\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.59s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":44,"key":"s29go","phase":"variant","seconds":0.87,"status":"執行成功","out":"0\n","err":"","tip":"","line":0}
+{"case":44,"key":"s29py","phase":"variant","seconds":2.88,"status":"執行成功","out":"0\n","err":"","tip":"","line":0}
+{"case":44,"key":"s29rs","phase":"variant","seconds":1.87,"status":"執行成功","out":"0\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.59s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":45,"key":"s30go","phase":"variant","seconds":1.35,"status":"執行成功","out":"missing\n0\n","err":"","tip":"","line":0}
+{"case":46,"key":"s30go","phase":"variant","seconds":1.49,"status":"執行成功","out":"0\n0\n","err":"","tip":"","line":0}
+{"case":45,"key":"s30py","phase":"variant","seconds":2.87,"status":"執行成功","out":"missing\n0\n","err":"","tip":"","line":0}
+{"case":46,"key":"s30py","phase":"variant","seconds":3.63,"status":"執行成功","out":"0\n0\n","err":"","tip":"","line":0}
+{"case":45,"key":"s30rs","phase":"variant","seconds":1.89,"status":"執行成功","out":"missing\n0\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.56s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":46,"key":"s30rs","phase":"variant","seconds":1.89,"status":"執行成功","out":"0\n0\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.59s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":47,"key":"s31go","phase":"variant","seconds":1.39,"status":"執行成功","out":"3\n","err":"","tip":"","line":0}
+{"case":48,"key":"s31go","phase":"variant","seconds":1.44,"status":"執行成功","out":"0 1\n","err":"","tip":"","line":0}
+{"case":47,"key":"s31py","phase":"variant","seconds":3.44,"status":"執行成功","out":"3\n","err":"","tip":"","line":0}
+{"case":48,"key":"s31py","phase":"variant","seconds":2.89,"status":"執行成功","out":"0 1\n","err":"","tip":"","line":0}
+{"case":47,"key":"s31rs","phase":"variant","seconds":1.9,"status":"執行成功","out":"3\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.58s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":48,"key":"s31rs","phase":"variant","seconds":1.92,"status":"執行成功","out":"0 1\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.58s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":49,"key":"s32go","phase":"variant","seconds":0.9,"status":"執行成功","out":"3\n","err":"","tip":"","line":0}
+{"case":49,"key":"s32py","phase":"variant","seconds":2.87,"status":"執行成功","out":"3\n","err":"","tip":"","line":0}
+{"case":49,"key":"s32rs","phase":"variant","seconds":1.85,"status":"執行成功","out":"3\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.59s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":50,"key":"s33go","phase":"variant","seconds":1.41,"status":"執行成功","out":"0\n","err":"","tip":"","line":0}
+{"case":50,"key":"s33py","phase":"variant","seconds":2.87,"status":"執行成功","out":"0\n","err":"","tip":"","line":0}
+{"case":50,"key":"s33rs","phase":"variant","seconds":2.01,"status":"執行成功","out":"0\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.52s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":51,"key":"s34go","phase":"variant","seconds":0.91,"status":"執行成功","out":"14\n","err":"","tip":"","line":0}
+{"case":51,"key":"s34py","phase":"variant","seconds":2.99,"status":"執行成功","out":"14\n","err":"","tip":"","line":0}
+{"case":51,"key":"s34rs","phase":"variant","seconds":1.88,"status":"執行成功","out":"14\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.50s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":52,"key":"s35go","phase":"variant","seconds":0.85,"status":"執行成功","out":"A=0\n","err":"","tip":"","line":0}
+{"case":53,"key":"s35go","phase":"variant","seconds":2.37,"status":"執行成功","out":"B=0\n","err":"","tip":"","line":0}
+{"case":52,"key":"s35py","phase":"variant","seconds":2.87,"status":"執行成功","out":"A=0\n","err":"","tip":"","line":0}
+{"case":53,"key":"s35py","phase":"variant","seconds":3.0,"status":"執行成功","out":"B=0\n","err":"","tip":"","line":0}
+{"case":52,"key":"s35rs","phase":"variant","seconds":1.9,"status":"執行成功","out":"A=0\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.55s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":53,"key":"s35rs","phase":"variant","seconds":1.97,"status":"執行成功","out":"B=0\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.53s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":54,"key":"s36go","phase":"variant","seconds":1.37,"status":"執行成功","out":"0\n","err":"","tip":"","line":0}
+{"case":55,"key":"s36go","phase":"variant","seconds":1.38,"status":"執行成功","out":"6\n6\n","err":"","tip":"","line":0}
+{"case":54,"key":"s36py","phase":"variant","seconds":3.4,"status":"執行成功","out":"0\n","err":"","tip":"","line":0}
+{"case":55,"key":"s36py","phase":"variant","seconds":2.98,"status":"執行成功","out":"6\n6\n","err":"","tip":"","line":0}
+{"case":54,"key":"s36rs","phase":"variant","seconds":1.87,"status":"執行成功","out":"0\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.51s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":55,"key":"s36rs","phase":"variant","seconds":2.0,"status":"執行成功","out":"6\n6\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.50s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":56,"key":"s37go","phase":"variant","seconds":0.97,"status":"執行成功","out":"1\n","err":"","tip":"","line":0}
+{"case":57,"key":"s37go","phase":"variant","seconds":1.36,"status":"執行成功","out":"7\n","err":"","tip":"","line":0}
+{"case":56,"key":"s37py","phase":"variant","seconds":3.38,"status":"執行成功","out":"1\n","err":"","tip":"","line":0}
+{"case":57,"key":"s37py","phase":"variant","seconds":8.65,"status":"執行成功","out":"7\n","err":"","tip":"","line":0}
+{"case":56,"key":"s37rs","phase":"variant","seconds":1.93,"status":"執行成功","out":"1\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.52s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":57,"key":"s37rs","phase":"variant","seconds":1.91,"status":"執行成功","out":"7\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.58s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":58,"key":"s38go","phase":"variant","seconds":0.9,"status":"執行成功","out":"0 A\n","err":"","tip":"","line":0}
+{"case":59,"key":"s38go","phase":"variant","seconds":1.35,"status":"執行成功","out":"A A\n","err":"","tip":"","line":0}
+{"case":58,"key":"s38py","phase":"variant","seconds":4.61,"status":"執行成功","out":"0 A\n","err":"","tip":"","line":0}
+{"case":59,"key":"s38py","phase":"variant","seconds":3.48,"status":"執行成功","out":"A A\n","err":"","tip":"","line":0}
+{"case":58,"key":"s38rs","phase":"variant","seconds":2.0,"status":"執行成功","out":"0 A\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.53s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":59,"key":"s38rs","phase":"variant","seconds":1.86,"status":"執行成功","out":"A A\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.52s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":60,"key":"s39go","phase":"variant","seconds":1.35,"status":"執行成功","out":"none\n0\n","err":"","tip":"","line":0}
+{"case":60,"key":"s39py","phase":"variant","seconds":4.04,"status":"執行成功","out":"none\n0\n","err":"","tip":"","line":0}
+{"case":60,"key":"s39rs","phase":"variant","seconds":1.86,"status":"執行成功","out":"none\n0\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.53s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":61,"key":"s40go","phase":"variant","seconds":0.84,"status":"執行成功","out":"3\ninvalid\n2\n","err":"","tip":"","line":0}
+{"case":61,"key":"s40py","phase":"variant","seconds":4.26,"status":"執行成功","out":"3\ninvalid\n2\n","err":"","tip":"","line":0}
+{"case":61,"key":"s40rs","phase":"variant","seconds":1.85,"status":"執行成功","out":"3\ninvalid\n2\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.50s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":62,"key":"s41go","phase":"variant","seconds":0.86,"status":"執行成功","out":"2147483648\ninvalid\n","err":"","tip":"","line":0}
+{"case":63,"key":"s41go","phase":"variant","seconds":0.93,"status":"執行成功","out":"invalid\ninvalid\n","err":"","tip":"","line":0}
+{"case":62,"key":"s41py","phase":"variant","seconds":3.41,"status":"執行成功","out":"2147483648\ninvalid\n","err":"","tip":"","line":0}
+{"case":63,"key":"s41py","phase":"variant","seconds":2.86,"status":"執行成功","out":"2147483649\ninvalid\n","err":"","tip":"","line":0}
+{"case":62,"key":"s41rs","phase":"variant","seconds":2.25,"status":"執行成功","out":"2147483648\ninvalid\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.54s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":63,"key":"s41rs","phase":"variant","seconds":1.92,"status":"執行成功","out":"invalid\ninvalid\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.54s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":64,"key":"s42go","phase":"variant","seconds":0.86,"status":"執行成功","out":"count text\n","err":"","tip":"","line":0}
+{"case":65,"key":"s42go","phase":"variant","seconds":0.84,"status":"執行成功","out":"count text other\n","err":"","tip":"","line":0}
+{"case":64,"key":"s42py","phase":"variant","seconds":2.92,"status":"執行成功","out":"count text\n","err":"","tip":"","line":0}
+{"case":65,"key":"s42py","phase":"variant","seconds":2.46,"status":"執行成功","out":"count text other\n","err":"","tip":"","line":0}
+{"case":64,"key":"s42rs","phase":"variant","seconds":1.87,"status":"執行成功","out":"count text\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.51s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":65,"key":"s42rs","phase":"variant","seconds":1.95,"status":"執行成功","out":"count text other\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.52s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":66,"key":"s43go","phase":"variant","seconds":1.4,"status":"執行成功","out":"order.txt\n","err":"","tip":"","line":0}
+{"case":66,"key":"s43py","phase":"variant","seconds":2.91,"status":"執行成功","out":"order.txt\n","err":"","tip":"","line":0}
+{"case":66,"key":"s43rs","phase":"variant","seconds":1.86,"status":"執行成功","out":"order.txt\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.52s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":67,"key":"s44go","phase":"variant","seconds":0.5,"status":"執行成功","out":"closed\n","err":"","tip":"","line":0}
+{"case":67,"key":"s44py","phase":"variant","seconds":7.79,"status":"執行成功","out":"closed\n","err":"","tip":"","line":0}
+{"case":67,"key":"s44rs","phase":"variant","seconds":2.13,"status":"執行成功","out":"closed\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.54s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":68,"key":"s45go","phase":"variant","seconds":1.05,"status":"執行成功","out":"A區\n","err":"","tip":"","line":0}
+{"case":68,"key":"s45py","phase":"variant","seconds":6.28,"status":"執行成功","out":"A區\n","err":"","tip":"","line":0}
+{"case":68,"key":"s45rs","phase":"variant","seconds":1.52,"status":"執行成功","out":"A區\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.54s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":69,"key":"s46go","phase":"variant","seconds":0.9,"status":"執行成功","out":"0\n","err":"","tip":"","line":0}
+{"case":69,"key":"s46py","phase":"variant","seconds":3.06,"status":"執行成功","out":"0\n","err":"","tip":"","line":0}
+{"case":69,"key":"s46rs","phase":"variant","seconds":1.91,"status":"執行成功","out":"0\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.65s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":70,"key":"s47go","phase":"variant","seconds":0.88,"status":"執行成功","out":"accepted\n","err":"","tip":"","line":0}
+{"case":70,"key":"s47py","phase":"variant","seconds":3.47,"status":"執行成功","out":"accepted\n","err":"","tip":"","line":0}
+{"case":70,"key":"s47rs","phase":"variant","seconds":1.87,"status":"執行成功","out":"accepted\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.62s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":71,"key":"s48go","phase":"variant","seconds":1.34,"status":"執行成功","out":"0\n","err":"","tip":"","line":0}
+{"case":71,"key":"s48py","phase":"variant","seconds":2.96,"status":"執行成功","out":"0\n","err":"","tip":"","line":0}
+{"case":71,"key":"s48rs","phase":"variant","seconds":1.88,"status":"執行成功","out":"0\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.66s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":72,"key":"s49go","phase":"variant","seconds":0.86,"status":"執行成功","out":"5\nclosed\n","err":"","tip":"","line":0}
+{"case":73,"key":"s49go","phase":"variant","seconds":1.05,"status":"執行成功","out":"closed\n","err":"","tip":"","line":0}
+{"case":72,"key":"s49py","phase":"variant","seconds":2.88,"status":"執行成功","out":"5\nclosed\n","err":"","tip":"","line":0}
+{"case":73,"key":"s49py","phase":"variant","seconds":4.54,"status":"執行成功","out":"closed\n","err":"","tip":"","line":0}
+{"case":72,"key":"s49rs","phase":"variant","seconds":1.94,"status":"執行成功","out":"5\nclosed\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.63s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":73,"key":"s49rs","phase":"variant","seconds":2.0,"status":"執行成功","out":"closed\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.63s\n     Running `target/debug/playground`\n","tip":"","line":0}
+{"case":74,"key":"s50go","phase":"variant","seconds":0.44,"status":"執行失敗","out":"=== RUN   TestRemaining\n    prog_test.go:9: got 7, want 8\n--- FAIL: TestRemaining (0.00s)\nFAIL\n","err":"","tip":"斷言失敗。這個比較的兩邊是 7 與 8。請先確認測試的期望值，再檢查實際運算。","line":9,"jump":"\t\tt.Fatalf(\"got %d, want %d\", got, want)"}
+{"case":74,"key":"s50py","phase":"variant","seconds":7.82,"status":"執行失敗","out":"","err":"test_remaining (__main__.StockTest.test_remaining) ... FAIL\n\n======================================================================\nFAIL: test_remaining (__main__.StockTest.test_remaining)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"main.py\", line 7, in test_remaining\n    self.assertEqual(got, 8)\nAssertionError: 7 != 8\n\n----------------------------------------------------------------------\nRan 1 test in 0.003s\n\nFAILED (failures=1)\n","tip":"斷言失敗。這個比較的兩邊是 7 與 8。請先確認測試的期望值，再檢查實際運算。","line":7,"jump":"        self.assertEqual(got, 8)"}
+{"case":74,"key":"s50rs","phase":"variant","seconds":1.57,"status":"執行失敗","out":"running 1 test\ntest remaining ... FAILED\n\nfailures:\n\n---- remaining stdout ----\n\nthread 'remaining' (42) panicked at src/main.rs:4:5:\nassertion `left == right` failed\n  left: 7\n right: 8\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    remaining\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.54s\n     Running unittests src/main.rs (target/debug/build/playground/9acb1183f1bbe529/out/playground-9acb1183f1bbe529)\nerror: test failed, to rerun pass `--bin playground`\n","tip":"斷言失敗。這個比較的兩邊是 7 與 8。請先確認測試的期望值，再檢查實際運算。","line":4,"jump":"    assert_eq!(got, 8);"}
+{"case":75,"key":"s51go","phase":"variant","seconds":5.32,"status":"執行失敗","out":"=== RUN   TestAdd\n    prog_test.go:11: got -1, want 5\n--- FAIL: TestAdd (0.00s)\n=== RUN   TestZero\n--- PASS: TestZero (0.00s)\nFAIL\n","err":"","tip":"斷言失敗。這個比較的兩邊是 -1 與 5。請先確認測試的期望值，再檢查實際運算。","line":11,"jump":"\t\tt.Fatalf(\"got %d, want 5\", got)"}
+{"case":75,"key":"s51py","phase":"variant","seconds":10.11,"status":"執行失敗","out":"","err":"test_add (__main__.AddTest.test_add) ... FAIL\ntest_zero (__main__.AddTest.test_zero) ... ok\n\n======================================================================\nFAIL: test_add (__main__.AddTest.test_add)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"main.py\", line 10, in test_add\n    self.assertEqual(add(2, 3), 5)\nAssertionError: -1 != 5\n\n----------------------------------------------------------------------\nRan 2 tests in 0.002s\n\nFAILED (failures=1)\n","tip":"斷言失敗。這個比較的兩邊是 -1 與 5。請先確認測試的期望值，再檢查實際運算。","line":10,"jump":"        self.assertEqual(add(2, 3), 5)"}
+{"case":75,"key":"s51rs","phase":"variant","seconds":2.11,"status":"執行失敗","out":"running 2 tests\ntest zero ... ok\ntest addition ... FAILED\n\nfailures:\n\n---- addition stdout ----\n\nthread 'addition' (42) panicked at src/main.rs:6:5:\nassertion `left == right` failed\n  left: -1\n right: 5\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    addition\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n","err":"   Compiling playground v0.0.1 (/playground)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.54s\n     Running unittests src/main.rs (target/debug/build/playground/9acb1183f1bbe529/out/playground-9acb1183f1bbe529)\nerror: test failed, to rerun pass `--bin playground`\n","tip":"斷言失敗。這個比較的兩邊是 -1 與 5。請先確認測試的期望值，再檢查實際運算。","line":6,"jump":"    assert_eq!(add(2, 3), 5);"}

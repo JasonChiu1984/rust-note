@@ -48,6 +48,8 @@ sh learn/studio/start.sh
 
 ## 更新與測試
 
+[最近一次逐題實測](AUDIT.md) 包含各題分數、診斷行號與重跑命令。
+
 ```sh
 python3 learn/build.py
 python3 learn/studio/catalog.py

@@ -12,6 +12,8 @@
 
 全部 **263 個範例**都能在網頁直接執行。Python 單檔用瀏覽器，Go 和 Rust 單檔使用官方 Playground。另有 26 個需要完整工作區、CGO 或本機連線的範例，按「執行」時會自動啟動 Binder 臨時教室。免安裝、免登入。首次建置可能需要幾分鐘，公共服務額滿時請稍後重試。程式與輸入會交給畫面上標示的執行服務，請勿輸入機密。
 
+[逐題校閱與驗收紀錄](learn/studio/AUDIT.md) 收錄 263 個範例的原版、修改版與錯誤診斷，另含 225 組教材變更實測。
+
 試試 [Harbor HTTP 測試](https://jasonchiu1984.github.io/rust-note/#c28/read)、[Go 與 SQLite](https://jasonchiu1984.github.io/rust-note/#m03/go) 或 [OPC UA 連線實作](https://jasonchiu1984.github.io/rust-note/#field/l05)。詳見[操作說明與使用限制](learn/studio/README.md)。
 
 | 實驗 | 實作內容 |
