@@ -32,6 +32,7 @@ if args.live:
         "modules.html",
         "learn/studio/catalog.js",
         "learn/studio/editor.js",
+        "learn/studio/runtime.js",
         "learn/studio/python.js",
         "learn/studio/play.js",
         "learn/studio/field.js",

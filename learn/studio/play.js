@@ -115,20 +115,30 @@ const Playground = (() => {
     return code
   }
   async function send(url, body, signal, headers = {}) {
-    const res = await fetch(url, {
-      method: 'POST',
-      credentials: 'omit',
-      referrerPolicy: 'no-referrer',
-      headers,
-      body,
-      signal,
+    return RunIO.deadline(signal, 25000, async (cancel) => {
+      const res = await fetch(url, {
+        redirect: 'error',
+        method: 'POST',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        headers,
+        body,
+        signal: cancel,
+      })
+      if (!res.ok) throw RunIO.http(res)
+      const data = await res.json().catch(() => null)
+      if (!data) throw RunIO.transient('編譯服務回覆不完整')
+      if (data.error) throw Error(data.error)
+      return data
     })
-    if (!res.ok) throw Error('HTTP ' + res.status + (res.status === 429 ? ' · 請稍候再試' : ''))
-    const data = await res.json()
-    if (data.error) throw Error(data.error)
-    return data
   }
-  async function remote(job, signal) {
+  function remote(job, signal, report = () => {}) {
+    return RunIO.retry(signal, report, '自動重試編譯', (i) => {
+      report(i ? '正在重新編譯與執行' : '正在編譯與執行', 2)
+      return compile(job, signal)
+    })
+  }
+  async function compile(job, signal) {
     if (items[job.key].lang === 'go') {
       const data = await send(
         'https://play.golang.org/compile',

@@ -2,8 +2,8 @@
 // A launch token belongs to one disposable Binder server. Never put it in a
 // query string, a draft, an error message, or a shared site configuration.
 const HarborOnline = (() => {
-  const revision = '612c5a1fbbcca8eddac19f9b939ca41ed170d697'
-  const build = 'https://mybinder.org/build/gh/JasonChiu1984/rust-note/' + revision
+  const revision = '3db476922fc60a485fcde49729644d6a878d1a4c'
+  const build = '/build/gh/JasonChiu1984/rust-note/' + revision
   const phases = {
     waiting: '等待 Binder 分配資源',
     fetching: '正在取得教材',
@@ -13,7 +13,9 @@ const HarborOnline = (() => {
     launching: '正在啟動個人教室',
   }
   const options = { credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' }
-  let session
+  const hubs = ['gesis.mybinder.org', '2i2c.mybinder.org']
+  let session,
+    nextHub = Math.random() < 0.5 ? 0 : 1
 
   function sessionInfo({ url, token }) {
     const server = new URL(url)
@@ -30,13 +32,17 @@ const HarborOnline = (() => {
       typeof token !== 'string'
     )
       throw Error('Binder 回傳的教室位置無法驗證，請稍後重試。')
-    return { base: server.href.replace(/\/?$/, '/'), token }
+    return { base: server.href.replace(/\/?$/, '/'), token, last: Date.now() }
   }
 
-  async function launch(signal, report) {
-    report('正在連接 Binder')
-    const response = await fetch(build, { ...options, signal, headers: { Accept: 'text/event-stream' } })
-    if (!response.ok) throw Error('Binder HTTP ' + response.status + '，請稍後重試。')
+  async function launch(signal, report, reset, hub) {
+    report('正在連接 Binder · ' + hub)
+    const response = await fetch('https://' + hub + build, {
+      ...options,
+      signal,
+      headers: { Accept: 'text/event-stream' },
+    })
+    if (!response.ok) throw RunIO.http(response)
     if (!response.body) throw Error('瀏覽器無法接收 Binder 啟動進度。')
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
@@ -44,6 +50,7 @@ const HarborOnline = (() => {
     try {
       for (;;) {
         const { value, done } = await reader.read()
+        reset()
         buffer += decoder.decode(value, { stream: !done })
         const lines = buffer.split(/\r?\n/)
         buffer = done ? '' : lines.pop()
@@ -57,93 +64,133 @@ const HarborOnline = (() => {
           }
           const phase = String(event.phase).toLowerCase()
           if (phase === 'ready') return sessionInfo(event)
-          if (phase === 'failed') throw Error('Binder 未能建立教室，可能額滿或建置失敗。請稍後再執行。')
+          if (phase === 'failed') throw RunIO.transient('Binder 額滿或建置失敗')
           if (Object.hasOwn(phases, phase)) report(phases[phase])
         }
-        if (done) throw Error('Binder 啟動連線中斷，請重新執行。')
+        if (done) throw RunIO.transient('Binder 啟動連線中斷')
       }
     } finally {
       reader.cancel().catch(() => {})
     }
   }
 
-  function pause(signal) {
-    return new Promise((resolve, reject) => {
-      signal.throwIfAborted()
-      const stop = () => {
-        clearTimeout(id)
-        reject(signal.reason)
-      }
-      const id = setTimeout(() => {
-        signal.removeEventListener('abort', stop)
-        resolve()
-      }, 1000)
-      signal.addEventListener('abort', stop, { once: true })
-    })
-  }
-
-  async function execute(request, signal, inform, stopped) {
-    let started = Date.now(),
-      label
-    const tick = () => inform(label + ' · ' + Math.floor((Date.now() - started) / 1000) + ' 秒')
-    function report(text) {
-      if (text === label || signal.aborted) return
-      label = text
-      tick()
-    }
-    const timer = setInterval(tick, 1000)
-    let send,
-      pending = false
-    try {
-      if (!session) session = await launch(signal, report)
-      signal.throwIfAborted()
-      const { base, token } = session
-      const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
-        n.toString(16).padStart(2, '0'),
-      ).join('')
-      send = (method, body, cancel = signal) =>
-        fetch(base + 'api/harbor/' + id, {
-          ...options,
-          method,
-          signal: cancel,
-          redirect: 'error',
-          body,
-          headers: { Authorization: 'token ' + token, 'Content-Type': 'application/json' },
+  async function prepare(signal, report) {
+    if (session && Date.now() - session.last >= 60000) {
+      report('正在確認教室連線')
+      try {
+        const { base, token } = session
+        await RunIO.deadline(signal, 8000, async (s) => {
+          const r = await fetch(base + 'api/status', {
+            ...options,
+            signal: s,
+            redirect: 'error',
+            headers: { Authorization: 'token ' + token },
+          })
+          if (!r.ok || !(await r.json()).started) throw Error('教室已回收')
         })
-      report('正在送出目前的程式')
-      pending = true
-      let res = await send('POST', JSON.stringify(request))
+        session.last = Date.now()
+      } catch {
+        signal.throwIfAborted()
+        session = undefined
+        report('教室未回應，正在重新連線')
+      }
+    }
+    if (!session) {
+      session = await RunIO.retry(signal, report, '切換 Binder 節點', async () => {
+        const hub = hubs[nextHub]
+        nextHub = 1 - nextHub
+        return RunIO.deadline(signal, 90000, (s, reset) => launch(s, report, reset, hub))
+      })
+    }
+    signal.throwIfAborted()
+    return session
+  }
+  async function execute(request, signal, report, stopped) {
+    let pending = false,
+      send,
+      current
+    try {
+      for (let i = 0; i < 2; i++) {
+        current = await prepare(signal, report)
+        const { base, token } = current
+        const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
+          n.toString(16).padStart(2, '0'),
+        ).join('')
+        send = (method, cancel) =>
+          fetch(base + 'api/harbor/' + id + (method === 'GET' ? '?wait=1' : ''), {
+            ...options,
+            method,
+            signal: cancel,
+            redirect: 'error',
+            body: method === 'POST' ? JSON.stringify(request) : undefined,
+            headers: { Authorization: 'token ' + token, 'Content-Type': 'application/json' },
+          })
+        report('教室已就緒 · 正在送出程式', 2)
+        pending = true
+        try {
+          const response = await RunIO.deadline(signal, 12000, (s) => send('POST', s))
+          if (response.ok) break
+          if ([401, 403, 404, 410].includes(response.status)) {
+            pending = false
+            session = undefined
+            if (!i) {
+              report('教室已回收，正在重新啟動', 1)
+              continue
+            }
+          }
+          if (response.status === 409) throw Error('上一個工作還在結束中，請稍候再按執行。')
+          throw RunIO.http(response)
+        } catch (e) {
+          signal.throwIfAborted()
+          if (!e.retryable) throw e
+          // A lost acknowledgement is not permission to enqueue again.
+          report('送出後未收到確認，正在查詢原工作', 2)
+          await RunIO.pause(signal, Math.min(12000, e.delay || 500))
+          break
+        }
+      }
+      const running = request.key.endsWith('net') ? '正在啟動模擬站並讀取資料' : '正在執行 Harbor 專案'
       for (;;) {
-        if (res.status === 409) throw Error('上一個工作還在結束中，請稍候再按執行。')
-        if (!res.ok) throw Error('Binder HTTP ' + res.status + '，請重新執行。')
-        const result = await res.json().catch(() => null)
-        if (typeof result?.ok === 'boolean') {
+        const result = await RunIO.retry(
+          signal,
+          report,
+          '重試讀取原工作',
+          (i) => {
+            report(i ? '重新取得執行結果' : running, 2)
+            return RunIO.deadline(signal, 13000, async (s) => {
+              const res = await send('GET', s)
+              if (!res.ok) throw RunIO.http(res)
+              const data = await res.json().catch(() => null)
+              if (typeof data?.ok !== 'boolean' && data?.running !== true) throw RunIO.transient('回覆不完整')
+              return data
+            })
+          },
+          2,
+        )
+        current.last = Date.now()
+        if (typeof result.ok === 'boolean') {
           pending = false
           return result
         }
-        if (result?.running !== true) throw Error('教室已離線，請重新執行。')
-        report(request.key.endsWith('net') ? '正在啟動模擬站並讀取資料' : '正在執行 Harbor 專案')
-        await pause(signal)
-        res = await send('GET')
+        await RunIO.pause(signal, 150)
       }
     } catch (e) {
-      if (!signal.aborted && !e.message.includes('上一個工作')) session = undefined
+      if (session === current && !signal.aborted && e.status !== 413 && !e.message.includes('上一個工作'))
+        session = undefined
       if (pending) {
         let confirmed = false
         try {
-          const response = await send('DELETE', undefined, AbortSignal.timeout(8000))
-          confirmed = response.ok && (await response.json()).running === false
+          const r = await send('DELETE', AbortSignal.timeout(8000))
+          confirmed = r.ok && (await r.json()).running === false
         } catch {
-          /* The server may already be gone. */
+          /* Connection may have been lost. */
         }
         if (signal.aborted) stopped?.(confirmed)
+        else if (e.retryable || [401, 403, 404, 410].includes(e.status))
+          throw Error('未取得原工作結果（' + e.message + '），未重送程式。請確認連線後再執行。')
       }
-      if (e instanceof TypeError)
-        throw Error('無法連接 Binder，教室可能已回收或網路中斷。請重新執行以建立連線。')
       throw e
-    } finally {
-      clearInterval(timer)
     }
   }
-  return { execute }
+  return { execute, prepare, connected: () => !!session && Date.now() - session.last < 60000 }
 })()

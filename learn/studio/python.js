@@ -1,45 +1,92 @@
 // A fresh opaque-origin frame owns each worker. Python (including "import js")
 // cannot access the classroom window, its origin's cookies or saved notes.
-function runPython(job, signal, ready) {
-  const cdn = 'https://cdn.jsdelivr.net/pyodide/v0.27.7/full/'
+const BrowserPython = (() => {
+  const cdns = ['cdn', 'fastly'].map((host) => 'https://' + host + '.jsdelivr.net/pyodide/v0.27.7/full/')
+  let spare, expiry, cache
+  // Cache only immutable runtime bytes, never an interpreter, input or answer.
+  async function assets(base, signal) {
+    if (cache?.base === base) return cache.files
+    const names = [
+      'pyodide.js',
+      'pyodide.asm.js',
+      'pyodide.asm.wasm',
+      'python_stdlib.zip',
+      'pyodide-lock.json',
+    ]
+    const files = Object.fromEntries(
+      await Promise.all(
+        names.map(async (name) => {
+          const response = await fetch(base + name, {
+            credentials: 'omit',
+            referrerPolicy: 'no-referrer',
+            signal,
+          })
+          if (!response.ok) throw RunIO.http(response)
+          return [base + name, await response.blob()]
+        }),
+      ),
+    )
+    signal.throwIfAborted()
+    cache = { base, files }
+    return files
+  }
   async function worker(event) {
     try {
-      const { base, path, input, arg, source, files, driver } = event.data
-      importScripts(base + 'pyodide.js')
+      const { base, assets } = event.data
+      const network = self.fetch.bind(self)
+      self.fetch = (url, opts) =>
+        assets[String(url)] ? Promise.resolve(new Response(assets[String(url)])) : network(url, opts)
+      for (const name of ['pyodide.js', 'pyodide.asm.js']) {
+        const url = URL.createObjectURL(assets[base + name])
+        try {
+          importScripts(url)
+        } finally {
+          URL.revokeObjectURL(url)
+        }
+      }
       const py = await loadPyodide({ indexURL: base })
-      if (/\bsqlite3\b/.test(source)) await py.loadPackage('sqlite3')
-      const fs = py.FS
-      fs.mkdirTree('/work/src')
-      fs.mkdirTree('/work/book')
-      fs.chdir('/work/book')
-      for (const [name, body] of Object.entries(files)) fs.writeFile(name, body)
-      fs.writeFile(path, source)
-      py.globals.set('_job', JSON.stringify({ path, input, arg, source }))
-      postMessage({ ready: true })
-      const result = await py.runPythonAsync(driver)
-      postMessage(JSON.parse(result))
-    } catch (e) {
-      postMessage({ error: String(e) })
+      self.fetch = network
+      onmessage = async ({ data: { path, input, arg, source, files, driver } }) => {
+        try {
+          if (/\bsqlite3\b/.test(source)) await py.loadPackage('sqlite3')
+          const fs = py.FS
+          fs.mkdirTree('/work/src')
+          fs.mkdirTree('/work/book')
+          fs.chdir('/work/book')
+          for (const [name, body] of Object.entries(files)) fs.writeFile(name, body)
+          fs.writeFile(path, source)
+          py.globals.set('_job', JSON.stringify({ path, input, arg, source }))
+          postMessage({ ready: true })
+          const result = await py.runPythonAsync(driver)
+          postMessage(JSON.parse(result))
+        } catch (e) {
+          postMessage({ error: String(e) })
+        }
+      }
+      postMessage({ loaded: true })
+    } catch {
+      postMessage({ error: 'Python 環境載入失敗' })
     }
   }
   function frame() {
+    let w
     const send = (data) => parent.postMessage(data, '*')
-    addEventListener(
-      'message',
-      (e) => {
-        if (e.source !== parent) return
-        try {
-          const u = URL.createObjectURL(new Blob([e.data.script], { type: 'text/javascript' }))
-          const w = new Worker(u)
-          w.onmessage = (m) => send(m.data)
-          w.onerror = (err) => send({ error: err.message || 'Worker 載入失敗' })
+    addEventListener('message', (e) => {
+      if (e.source !== parent) return
+      try {
+        if (w) {
           w.postMessage(e.data.job)
-        } catch (err) {
-          send({ error: String(err) })
+          return
         }
-      },
-      { once: true },
-    )
+        const u = URL.createObjectURL(new Blob([e.data.script], { type: 'text/javascript' }))
+        w = new Worker(u)
+        w.onmessage = (m) => send(m.data)
+        w.onerror = (err) => send({ error: err.message || 'Worker 載入失敗' })
+        w.postMessage(e.data.job)
+      } catch (err) {
+        send({ error: String(err) })
+      }
+    })
   }
   const driver = [
     'import sys, io, traceback, types, ast, inspect, json, linecache',
@@ -72,62 +119,125 @@ function runPython(job, signal, ready) {
     '    traceback.print_exception(type(_exc), _exc, _exc.__traceback__.tb_next, file=_err)',
     'json.dumps(dict(ok=_ok,out=_out.getvalue(),err=_err.getvalue()))',
   ].join('\n')
-  const entry = studioCatalog.items[job.key]
-  return new Promise((resolve, reject) => {
+  function create(base) {
     const f = document.createElement('iframe')
     f.hidden = true
     f.setAttribute('sandbox', 'allow-scripts')
     f.title = 'Python 隔離執行區'
     f.srcdoc =
       "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: " +
-      cdn +
+      base +
       '; connect-src ' +
-      cdn +
+      base +
       '; worker-src blob:"><script>(' +
       frame +
       ')()<\/script>'
-    function finish(result) {
+    let loaded = false,
+      started = false,
+      send,
+      finish,
+      notify,
+      failure
+    let timer = setTimeout(() => failed('載入 Python 逾時'), 25000)
+    const loading = new AbortController()
+    function dispose() {
+      loading.abort()
+      clearTimeout(timer)
       window.removeEventListener('message', receive)
-      signal.removeEventListener('abort', cancel)
       f.remove()
-      if (result.error) reject(Error(String(result.error)))
-      else resolve(result)
     }
-    function cancel() {
-      finish({ error: '已停止' })
+    function failed(reason) {
+      if (!started && cache?.base === base) cache = null
+      failure = started ? Error(reason) : RunIO.transient(reason)
+      dispose()
+      finish?.({ failure })
     }
     function receive(e) {
       if (e.source !== f.contentWindow || e.origin !== 'null' || !e.data) return
-      if (e.data.ready) {
-        ready()
-        return
-      }
-      finish(e.data)
+      if (e.data.error) return failed(started ? String(e.data.error) : '無法載入 Python 或套件')
+      if (e.data.loaded && !loaded) {
+        loaded = true
+        clearTimeout(timer)
+        send?.()
+      } else if (e.data.ready && !started) {
+        started = true
+        clearTimeout(timer)
+        notify()
+      } else if (started && typeof e.data.ok === 'boolean') finish(e.data)
     }
     window.addEventListener('message', receive)
-    signal.addEventListener('abort', cancel, { once: true })
-    f.onload = () =>
-      f.contentWindow.postMessage(
-        {
-          script: 'onmessage=' + worker.toString(),
-          job: {
-            driver,
-            base: cdn,
-            path: entry.path.split('/').pop(),
-            input: job.stdin || '',
-            arg: job.arg,
-            source: job.code,
-            files: {
-              'zone.txt': studioCatalog.zone,
-              ...(/^s4[45]py$/.test(job.key) ? studioCatalog.files : {}),
-              '../src/schema.sql': studioCatalog.items.c18.code,
-              '../src/v2.sql': studioCatalog.items.c42.code,
-              '../src/audit.sql': studioCatalog.items.c43.code,
-            },
-          },
-        },
-        '*',
-      )
+    f.onload = async () => {
+      try {
+        const files = await assets(base, loading.signal)
+        f.contentWindow?.postMessage(
+          { script: 'onmessage=' + worker.toString(), job: { base, assets: files } },
+          '*',
+        )
+      } catch {
+        if (!loading.signal.aborted) failed('無法下載 Python')
+      }
+    }
     document.body.append(f)
-  })
-}
+    return {
+      dispose,
+      async run(job, signal, ready) {
+        signal.throwIfAborted()
+        if (failure) throw failure
+        const abort = () => finish({ failure: signal.reason })
+        try {
+          const result = await new Promise((resolve) => {
+            finish = resolve
+            notify = ready
+            signal.addEventListener('abort', abort, { once: true })
+            send = () => {
+              timer = setTimeout(() => failed('載入 Python 套件逾時'), 20000)
+              f.contentWindow.postMessage({ job }, '*')
+            }
+            if (loaded) send()
+          })
+          if (result.failure) throw result.failure
+          return result
+        } finally {
+          signal.removeEventListener('abort', abort)
+          dispose()
+        }
+      },
+    }
+  }
+  function release() {
+    clearTimeout(expiry)
+    spare?.dispose()
+    spare = null
+  }
+  function warm() {
+    if (!spare && !navigator.connection?.saveData) {
+      spare = create(cdns[0])
+      expiry = setTimeout(release, 60000)
+    }
+  }
+  function run(job, signal, ready, report) {
+    const entry = studioCatalog.items[job.key]
+    const payload = {
+      driver,
+      path: entry.path.split('/').pop(),
+      input: job.stdin || '',
+      arg: job.arg,
+      source: job.code,
+      files: {
+        'zone.txt': studioCatalog.zone,
+        ...(/^s4[45]py$/.test(job.key) ? studioCatalog.files : {}),
+        '../src/schema.sql': studioCatalog.items.c18.code,
+        '../src/v2.sql': studioCatalog.items.c42.code,
+        '../src/audit.sql': studioCatalog.items.c43.code,
+      },
+    }
+    return RunIO.retry(signal, report, '切換 Python 下載節點', (i) => {
+      report(i ? '正在從備援節點載入 Python' : '正在準備 Python 隔離區', 1)
+      const instance = spare || create(cdns[i])
+      clearTimeout(expiry)
+      spare = null
+      return instance.run(payload, signal, ready)
+    })
+  }
+  return { warm, release, run }
+})()

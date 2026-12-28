@@ -321,7 +321,7 @@ const Studio = (() => {
     const status = () => $('#runStatus')
     const label = v.tests ? '執行測試' : '執行'
     const notice = cloud
-      ? '免安裝。按「執行」會將程式與輸入送至公開服務 mybinder.org 的臨時環境。請勿填入機密或執行不可信的程式。首次啟動可能需數分鐘。'
+      ? '免安裝。按「執行」會將程式與輸入送至公開服務 mybinder.org 的臨時環境。請勿填入機密或執行不可信的程式。首次啟動可能需數分鐘。可先啟動教室，準備期間能繼續編輯，不會送出程式。'
       : local
         ? '只在你的私人容器執行。請勿執行他人提供、未經確認的程式。'
         : python
@@ -395,6 +395,11 @@ const Studio = (() => {
       I('play', 16) +
       label +
       '</button><button id="stopRun" class="btn alt" disabled>停止</button><small>Ctrl / ⌘ ↵</small></div>' +
+      (cloud ? '<button id="warm" class="btn alt">先啟動教室</button>' : '') +
+      '<div class="runMeter" hidden><progress id="runProgress" max="3" value="1" aria-label="執行階段"></progress><small id="runTime"></small></div>' +
+      (!local && !cloud
+        ? '<div id="fallback" hidden><p>可改送程式與輸入至 mybinder.org，在臨時教室執行完整專案。首次啟動可能需要數分鐘，測試數和套件版本可能不同。請勿送出機密。</p><button class="btn alt" id="useBinder">改用 Binder 執行</button></div>'
+        : '') +
       '<div class="verdict" role="status" id="runStatus">尚未執行</div><div id="terminal"></div>' +
       (local
         ? ''
@@ -409,6 +414,41 @@ const Studio = (() => {
     let active = true,
       attempt = 0
     let initial = d.code ?? v.code
+    let warming, tick, started, usingCloud, stage
+    const meter = $('.runMeter'),
+      clock = $('#runTime'),
+      bar = $('#runProgress')
+    const warmButton = $('#warm')
+    const fallback = $('#fallback')
+    const browserPython = python && !cloud && !local
+    if (browserPython) BrowserPython.warm()
+    if (!local && !cloud && !python)
+      RunIO.preconnect(v.lang === 'go' ? 'https://play.golang.org' : 'https://play.rust-lang.org')
+    if (warmButton && HarborOnline.connected()) {
+      warmButton.hidden = true
+      inform('教室已就緒，可直接執行。')
+    }
+    function updateTime() {
+      clock.textContent =
+        (usingCloud ? 'Binder · ' : '') +
+        (bar.hidden ? '' : '階段 ' + stage + '/3 · ') +
+        ((performance.now() - started) / 1000).toFixed(1) +
+        ' 秒'
+    }
+    function meterStart() {
+      started = performance.now()
+      stage = bar.value = 1
+      meter.hidden = bar.hidden = false
+      clearInterval(tick)
+      updateTime()
+      tick = setInterval(updateTime, 250)
+    }
+    function meterEnd() {
+      clearInterval(tick)
+      bar.hidden = true
+      updateTime()
+      $('#terminal').setAttribute('aria-busy', 'false')
+    }
     function payload() {
       const a = { code: editor ? editor.read() : initial }
       if (v.cases) a.arg = $('#param').value
@@ -435,7 +475,12 @@ const Studio = (() => {
           ? '本分頁已暫存'
           : '僅存於記憶體'
         : '原始範例'
-      if (job) cancel()
+      if (job && warming) {
+        stop()
+        buttons(false)
+        $('#terminal').setAttribute('aria-busy', 'false')
+        inform('已修改，請重新按執行。' + warming.phase)
+      } else if (job) cancel()
       if ($('#terminal')?.childElementCount) inform('已修改，以下為上次結果。')
     }
     if (v.cases) {
@@ -482,7 +527,10 @@ const Studio = (() => {
       }
       if ($('#terminal')) $('#terminal').replaceChildren()
       changed()
-      inform('已還原，尚未執行。')
+      if (!warming) {
+        meter.hidden = true
+        inform('已還原，尚未執行。')
+      }
     }
     $('#grab').onclick = async () => {
       const text = editor.read()
@@ -503,13 +551,59 @@ const Studio = (() => {
     }
     function buttons(running) {
       $('#execute').disabled = running
-      $('#stopRun').disabled = !running
+      $('#stopRun').disabled = !running && !warming
+      if (warmButton) warmButton.hidden = running || !!warming || HarborOnline.connected()
+      if (fallback && running) fallback.hidden = true
     }
+    function abortWarm() {
+      warming?.ctrl.abort()
+      warming = null
+    }
+    if (warmButton)
+      warmButton.onclick = async () => {
+        if (job || warming) return
+        const ctrl = new AbortController()
+        usingCloud = true
+        meterStart()
+        const pending = HarborOnline.prepare(ctrl.signal, (msg) => {
+          if (active && warming?.ctrl === ctrl) {
+            warming.phase = msg
+            inform(msg)
+          }
+        })
+        warming = { ctrl, pending, phase: '正在啟動 Binder 教室' }
+        buttons(false)
+        inform('正在啟動 Binder 教室')
+        const timer = setTimeout(() => ctrl.abort(Error('教室啟動逾時，請稍後再試。')), 720000)
+        try {
+          await pending
+          if (active && !job && warming?.ctrl === ctrl) inform('教室已就緒，可直接執行。', 'ok')
+        } catch (e) {
+          if (active && !job && warming?.ctrl === ctrl) inform('教室啟動失敗。' + e.message, 'bad')
+        } finally {
+          clearTimeout(timer)
+          if (active && warming?.ctrl === ctrl) {
+            warming = null
+            if (!job) {
+              buttons(false)
+              meterEnd()
+            }
+          }
+        }
+      }
     function cancel() {
+      const onlyWarm = warming && !job
+      abortWarm()
       stop()
+      meterEnd()
+      if (onlyWarm) {
+        buttons(false)
+        inform('已停止啟動教室。')
+        return
+      }
       buttons(false)
       inform(
-        cloud
+        usingCloud
           ? '已停止等待。若工作已送出，會嘗試通知 Binder 停止。'
           : local || !python
             ? '已停止等待。遠端工作可能繼續至期限。'
@@ -573,15 +667,16 @@ const Studio = (() => {
       if ($('#lineJump')) $('#lineJump').onclick = () => editor.jump(Number($('#lineJump').dataset.row))
       if (innerWidth < 820) status().scrollIntoView({ block: 'nearest' })
     }
-    async function run() {
+    async function run(backup = false) {
       if (job) return
+      usingCloud = !!cloud || backup
       if (local && !password) {
         inform('請輸入終端機的配對碼。', 'bad')
         $('#pair').focus()
         return
       }
       const request = { key, ...payload() }
-      if ((local || cloud) && new TextEncoder().encode(JSON.stringify(request)).length > 128000) {
+      if ((local || usingCloud) && new TextEncoder().encode(JSON.stringify(request)).length > 128000) {
         inform(
           '請縮短程式碼、參數或標準輸入。此環境每次最多接受 128,000 位元組，包含 UTF-8 程式、輸入與 JSON 欄位。',
           'bad',
@@ -593,19 +688,37 @@ const Studio = (() => {
       const serial = ++attempt
       job = ctrl
       buttons(true)
+      if (!warming) meterStart()
+      $('#terminal').setAttribute('aria-busy', 'true')
+      function report(msg, step = stage) {
+        if (job !== ctrl) return
+        stage = bar.value = step
+        updateTime()
+        inform(msg)
+      }
       $('#terminal').replaceChildren()
       const expire = () => {
         if (job !== ctrl) return
         cancel()
         inform(
-          cloud
+          usingCloud
             ? 'Binder 等待逾時。請確認網路，稍後再次執行。'
             : '等待逾時。請檢查網路、迴圈和通道，再重新執行。',
           'bad',
         )
       }
-      let timeout = setTimeout(expire, cloud ? 900000 : local ? 190000 : 65000)
-      inform(local ? '正在建立隔離容器…' : python ? '載入 Python 執行環境…' : '正在編譯與執行…')
+      let timeout = setTimeout(expire, usingCloud ? 900000 : local ? 190000 : 65000)
+      if (warming) report(warming.phase + ' · 就緒後執行')
+      else
+        report(
+          usingCloud
+            ? '正在連接 Binder'
+            : local
+              ? '正在建立隔離容器…'
+              : python
+                ? '載入 Python 執行環境…'
+                : '正在編譯與執行…',
+        )
       try {
         let result
         if (local) {
@@ -625,49 +738,59 @@ const Studio = (() => {
             )
           result = await res.json()
           if (result.error) throw Error(result.error)
-        } else if (cloud) {
-          result = await HarborOnline.execute(
+        } else if (usingCloud) {
+          if (warming) await warming.pending
+          signal.throwIfAborted()
+          result = await HarborOnline.execute(request, signal, report, (confirmed) => {
+            if (active && serial === attempt && status()?.textContent.startsWith('已停止等待')) {
+              inform(confirmed ? 'Binder 已確認工作停止。' : '已停止等待，未收到 Binder 的停止確認。')
+            }
+          })
+        } else if (python) {
+          result = await BrowserPython.run(
             request,
             signal,
-            (msg) => {
-              if (job === ctrl) inform(msg)
+            () => {
+              if (job !== ctrl) return
+              report('Python 執行中…', 2)
+              clearTimeout(timeout)
+              timeout = setTimeout(expire, 12000)
             },
-            (confirmed) => {
-              if (active && serial === attempt && status()?.textContent.startsWith('已停止等待')) {
-                inform(confirmed ? 'Binder 已確認工作停止。' : '已停止等待，未收到 Binder 的停止確認。')
-              }
-            },
+            report,
           )
-        } else if (python) {
-          result = await runPython(request, signal, () => {
-            if (job !== ctrl) return
-            inform('Python 執行中…')
-            clearTimeout(timeout)
-            timeout = setTimeout(expire, 12000)
-          })
-        } else result = await Playground.remote(request, signal)
-        if (job === ctrl) show(result)
+        } else result = await Playground.remote(request, signal, report)
+        if (job === ctrl) {
+          report('正在整理結果', 3)
+          show(result)
+          if (browserPython && !backup) BrowserPython.warm()
+        }
       } catch (e) {
         if (job === ctrl) {
           const reason = String(e.message).slice(0, 220)
           const tip = /HTTP 429/.test(reason)
-            ? '執行服務暫時限制請求（HTTP 429）。請稍候再執行，避免連續重送。'
+            ? '執行服務暫時限制請求（HTTP 429）。' +
+              (e.delay > 12000
+                ? '請等 ' + Math.ceil(e.delay / 1000) + ' 秒再執行。'
+                : '請稍候再執行，避免連續重送。')
             : !navigator.onLine
               ? '瀏覽器目前離線，無法連上執行服務。恢復網路後再試，草稿仍在本分頁。'
               : /Failed to fetch|NetworkError|Load failed/i.test(reason)
                 ? '無法連上執行服務。請確認網路與瀏覽器連線設定，稍後再試。'
                 : '無法完成執行。' + reason
           inform(tip, 'bad')
+          if (fallback && !usingCloud) fallback.hidden = false
         }
       } finally {
         clearTimeout(timeout)
         if (job === ctrl) {
+          meterEnd()
           job = null
           buttons(false)
         }
       }
     }
-    $('#execute').onclick = run
+    $('#execute').onclick = () => run()
+    if (fallback) $('#useBinder').onclick = () => run(true)
     $('#stopRun').onclick = cancel
     const shortcut = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.isComposing) {
@@ -679,6 +802,9 @@ const Studio = (() => {
     m.addEventListener('keydown', shortcut, true)
     closing = () => {
       active = false
+      clearInterval(tick)
+      if (browserPython) BrowserPython.release()
+      abortWarm()
       stop()
       editor.destroy()
       editor = null

@@ -391,3 +391,22 @@
     overflow-y: auto;
   }
 }
+
+.runMeter:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 8px 0;
+  color: var(--sub);
+  font-variant-numeric: tabular-nums;
+}
+#runProgress {
+  min-width: 48px;
+  flex: 1;
+  width: 30%;
+  height: 8px;
+  accent-color: var(--green);
+}
+#warm, #fallback { margin-bottom: 12px; }
+#warm[hidden], #runProgress[hidden] { display:none; }
+#fallback { padding: 12px; background: var(--soft); font-size: 14px; }
