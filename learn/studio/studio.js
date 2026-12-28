@@ -69,7 +69,9 @@ const Studio = (() => {
         const [, want, got] = pair
         const tip =
           got === '&str' && /^[iu](8|16|32|64|128|size)$/.test(want)
-            ? '整數常值可直接寫數字。若來源是文字，請用 parse::<' + want + '>() 轉換並處理失敗。'
+            ? '整數常值可直接寫數字。const 初始化不能直接用 parse。若在執行時取得文字，請用 parse::<' +
+              want +
+              '>() 轉換並處理失敗。'
             : got === '()'
               ? '檢查區塊最後一行是否多了分號，或缺少回傳值。'
               : '對照宣告與右側運算式，檢查是否需要借用或轉換型別。'
@@ -146,7 +148,10 @@ const Studio = (() => {
     if (kind === 'py' && /^(?:[\w.]+\.)?ZeroDivisionError\b/.test(log))
       return '分母是零。請先判斷分母，再進行除法。'
     const rules = [
-      [/invalid table header/i, 'TOML 表頭格式不符。請檢查表頭的左右中括號，若缺少結尾請補上 ]，例如 [toolchain]。'],
+      [
+        /invalid table header/i,
+        'TOML 表頭格式不符。請檢查表頭的左右中括號，若缺少結尾請補上 ]，例如 [toolchain]。',
+      ],
       [/unclosed table/i, 'TOML 表頭缺少右中括號。請在名稱後補上 ]，例如 [dependencies]。'],
       [/duplicate key/i, '同一個 TOML 表格內不能重複定義名稱。請搜尋這個鍵，合併或刪除重複設定。'],
       [
@@ -547,15 +552,21 @@ const Studio = (() => {
             : '') +
           '</div>'
       }
-      if (out) markup += '<b>標準輸出</b><pre id="stdout" tabindex="0">' + esc(out) + '</pre>'
+      if (out) {
+        markup += '<b>標準輸出</b>'
+        if (!out.trim())
+          markup += '<p>只有空白字元，包含 ' + (out.match(/\n/g)?.length || 0) + ' 個換行。</p>'
+        markup += '<pre id="stdout" tabindex="0"></pre>'
+      }
       if (err)
         markup +=
           '<details ' +
           (!out || !res.ok || /warning:/.test(err) ? 'open' : '') +
-          '><summary>診斷與標準錯誤</summary><pre id="stderr" tabindex="0">' +
-          esc(err) +
-          '</pre></details>'
+          '><summary>診斷與標準錯誤</summary><pre id="stderr" tabindex="0"></pre></details>'
       term.innerHTML = markup || '<p>程式沒有產生輸出。</p>'
+      // HTML parsing drops the first LF immediately following a <pre> tag.
+      if (out) term.querySelector('#stdout').textContent = out
+      if (err) term.querySelector('#stderr').textContent = err
       const target = v.cases?.find((c) => c[0] === $('#param').value)?.[1]
       const verdict = target == null ? '' : out === target + '\n' ? ' · 符合參考值' : ' · 與參考值不同'
       inform(res.ok ? '執行成功' + verdict : '執行失敗', res.ok ? 'ok' : 'bad')
