@@ -38,7 +38,9 @@ try:
     off = zipfile.ZipFile(io.BytesIO(data))
     assert off.testzip() is None and "index.html" in off.namelist()
     p.locator('.downloads a[href="library.html"]').click()
-    src = zipfile.ZipFile(io.BytesIO(get("Source.zip")))
+    source_zip = get("Source.zip")
+    assert off.read("Source.zip") == source_zip
+    src = zipfile.ZipFile(io.BytesIO(source_zip))
     assert src.testzip() is None
     files = [
         n
@@ -55,7 +57,8 @@ try:
     print("ZIP", len(files))
     for book, count in [("main", 113), ("modules", 251), ("atlas", 214)]:
         html = book + ".html"
-        assert len(get(html)) > 200000 and html in off.namelist()
+        source_html = get(html)
+        assert len(source_html) > 200000 and off.read(html) == source_html
         pdf = "Rust-" + book + ".pdf"
         raw = get(pdf)
         assert off.read(pdf) == raw
