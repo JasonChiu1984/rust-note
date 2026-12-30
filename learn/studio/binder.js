@@ -92,7 +92,9 @@ const HarborOnline = (() => {
       '<button type="button" class="btn alt" data-prime>先啟動 Binder</button><span role="status"></span>'
     const button = row.querySelector('button')
     const status = row.querySelector('span')
-    container.after(row)
+    // The reader copies the code immediately following each source bar.
+    if (container.matches('.reader .bar')) container.before(row)
+    else container.after(row)
     let refresh
     function draw() {
       clearTimeout(refresh)
