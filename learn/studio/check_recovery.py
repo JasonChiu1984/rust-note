@@ -21,6 +21,7 @@ def check(p, site):
     p.evaluate("""
     () => {
       // Accelerate I/O deadlines, keeping backoff and UI ordering observable.
+      window.WebSocket=undefined
       const timer = window.setTimeout.bind(window)
       window.setTimeout = (fn, ms,...args) =>
         timer(fn,ms===25000||ms===90000?200:ms,...args)

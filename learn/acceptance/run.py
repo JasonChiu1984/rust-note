@@ -37,6 +37,7 @@ if args.live:
         "learn/studio/fast/manifest.js",
         "learn/studio/fast/worker.js",
         "learn/studio/python.js",
+        "learn/studio/stream.js",
         "learn/studio/play.js",
         "learn/studio/field.js",
         "learn/studio/studio.js",

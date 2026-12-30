@@ -80,7 +80,76 @@ const HarborOnline = (() => {
     }
   }
 
+  // The reader may explicitly launch one room while studying the lesson.
+  // An editor that opens before launch completes takes over that same request.
+  let lessonStart
+  function mount(container, onSelect) {
+    const row = document.createElement('div')
+    row.className = 'primer'
+    row.innerHTML =
+      '<button type="button" class="btn alt" data-prime>先啟動 Binder</button><span role="status"></span>'
+    const button = row.querySelector('button')
+    const status = row.querySelector('span')
+    container.after(row)
+    function draw() {
+      if (!row.isConnected) return
+      const waiting = lessonStart && !lessonStart.ctrl.signal.aborted
+      const fresh = freshFor()
+      button.disabled = !!fresh
+      button.textContent = waiting ? '取消啟動' : fresh ? 'Binder 已就緒' : '先啟動 Binder'
+      status.textContent = waiting
+        ? lessonStart.phase
+        : fresh
+          ? '這個分頁可沿用教室。'
+          : '讀題時預先準備教室，按執行才送出程式。'
+      if (fresh) setTimeout(draw, fresh + 10)
+      else if (waiting) setTimeout(draw, 500)
+    }
+    draw()
+    button.onclick = async () => {
+      if (lessonStart) {
+        lessonStart.ctrl.abort()
+        return
+      }
+      onSelect()
+      const ctrl = new AbortController()
+      const launch = { ctrl, phase: '正在連接教室', started: performance.now() }
+      lessonStart = launch
+      const timer = setTimeout(() => ctrl.abort(Error('啟動逾時')), 720000)
+      launch.pending = start(ctrl.signal, (msg) => {
+        launch.phase = msg
+        launch.report?.(msg)
+      })
+      draw()
+      let message
+      try {
+        await launch.pending
+      } catch (e) {
+        message = ctrl.signal.aborted ? '已停止等待教室。' : '啟動失敗。' + e.message
+      } finally {
+        clearTimeout(timer)
+        if (lessonStart === launch) lessonStart = null
+        draw()
+        if (message) status.textContent = message
+      }
+    }
+  }
   async function prepare(signal, report) {
+    signal.throwIfAborted()
+    const launch = lessonStart
+    if (!launch || launch.ctrl.signal.aborted) return start(signal, report)
+    const cancel = () => launch.ctrl.abort(signal.reason)
+    signal.addEventListener('abort', cancel, { once: true })
+    launch.report = report
+    report(launch.phase)
+    try {
+      return await launch.pending
+    } finally {
+      signal.removeEventListener('abort', cancel)
+    }
+  }
+
+  async function start(signal, report) {
     if (session && Date.now() - session.last >= 60000) {
       report('正在確認教室連線')
       try {
@@ -222,5 +291,13 @@ const HarborOnline = (() => {
   function connect() {
     if (!session && !navigator.connection?.saveData) RunIO.preconnect('https://' + hubs[nextHub])
   }
-  return { execute, prepare, freshFor, connect, connected: () => freshFor() > 0 }
+  return {
+    mount,
+    priming: () => !!lessonStart && !lessonStart.ctrl.signal.aborted,
+    execute,
+    prepare,
+    freshFor,
+    connect,
+    connected: () => freshFor() > 0,
+  }
 })()

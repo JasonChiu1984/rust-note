@@ -211,7 +211,11 @@ const BrowserPython = (() => {
             send = () => {
               // Overlap the next clean interpreter with package I/O. The
               // spare receives no source or input until its own Run click.
-              if (/\bsqlite3\b/.test(job.source)) warm()
+              if (
+                /\bsqlite3\b/.test(job.source) ||
+                (job.pristine && (!navigator.deviceMemory || navigator.deviceMemory >= 4))
+              )
+                warm()
               timer = setTimeout(() => failed('載入 Python 套件逾時'), 12000)
               f.contentWindow.postMessage({ job }, '*')
             }

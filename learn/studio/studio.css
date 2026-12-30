@@ -425,3 +425,16 @@
   accent-color: var(--green);
 }
 .runMeter { flex-wrap: wrap; }
+.primer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem .85rem;
+  padding: .65rem 1rem;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: .875rem;
+}
+.primer .btn { font-size: .8125rem; padding: .4rem .75rem }
+.primer .btn:disabled { opacity: .8 }
+.primer span { flex: 1 1 13rem }

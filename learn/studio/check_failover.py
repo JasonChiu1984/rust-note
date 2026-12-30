@@ -12,6 +12,7 @@ from verify_audit import check_error, check_success
 def exercise(p):
     p.goto(LIVE)
     p.evaluate("""()=>{
+   window.WebSocket=undefined
    const fetch0=window.fetch
    window.calls=[]
    window.fetch=(u,o={})=>{
@@ -42,6 +43,8 @@ def exercise(p):
         launch(p, k)
         if p.locator("#preferWasm").count():
             p.uncheck("#preferWasm")
+        if p.locator("#goBinder").count():
+            p.uncheck("#goBinder")
         previous = p.evaluate("calls.length")
         p.click("#execute")
         p.wait_for_selector("#useBinder", timeout=60000)

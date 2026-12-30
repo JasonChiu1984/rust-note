@@ -4,7 +4,8 @@ const Studio = (() => {
   const privateHost = document.documentElement.dataset.private === 'true'
   const names = { py: 'Python', rs: 'Rust', go: 'Go', sql: 'SQL', toml: 'TOML', sh: 'Shell' }
   const cache = new Map()
-  let preferNative = false
+  let preferNative = false,
+    goBinder = true
   const storage = 'harbor-draft-'
   let password = '',
     editor,
@@ -311,10 +312,11 @@ const Studio = (() => {
     const cloud = v.cloud && !local
     const python = v.lang === 'py'
     const fast = !local && LessonSpeed.wasm(key)
+    const dualGo = fast && v.lang === 'go'
     const native = !local && LessonSpeed.kind(key) === 'native'
     const reusable = !local && LessonSpeed.kind(key) === 'python'
     const engine = fast
-      ? names[v.lang] + ' · WebAssembly / Playground'
+      ? names[v.lang] + (dualGo ? ' · WebAssembly / Binder / Playground' : ' · WebAssembly / Playground')
       : native
         ? 'Rust · 完整性測試'
         : local
@@ -332,23 +334,25 @@ const Studio = (() => {
     const siblings = ['py', 'go', 'rs', 'net'].map((s) => k + s).filter((s) => items[s])
     const status = () => $('#runStatus')
     const label = v.tests ? '執行測試' : '執行'
-    const notice = fast
-      ? '原始程式由瀏覽器執行，輸入和參數可修改。改動程式、關閉加速或載入失敗時，按執行會送至 ' +
-        (v.lang === 'go' ? 'play.golang.org' : 'play.rust-lang.org') +
-        '。請勿填入機密。'
-      : native
-        ? '預設送至 play.rust-lang.org。選用 Binder 可在預熱教室執行同一組檔案鎖與多執行緒測試。請勿填入私人資料。'
-        : reusable
-          ? '在瀏覽器執行。原版搭配預設輸入可沿用已載入的 Python 環境 60 秒。自行修改會使用獨立環境。'
-          : cloud
-            ? '免安裝。按「執行」會將程式與輸入送至公開服務 mybinder.org 的臨時環境。請勿填入機密或執行不可信的程式。首次啟動可能需數分鐘。可先啟動教室，準備期間能繼續編輯，不會送出程式。'
-            : local
-              ? '只在你的私人容器執行。請勿執行他人提供、未經確認的程式。'
-              : python
-                ? '在瀏覽器的隔離區執行。首次下載 Python 需要幾秒鐘。'
-                : '按下執行會將目前的程式與輸入傳送至 ' +
-                  (v.lang === 'go' ? 'play.golang.org' : 'play.rust-lang.org') +
-                  '。請勿填入密碼或私人資料。'
+    const notice = dualGo
+      ? '原版可在瀏覽器執行。改寫或關閉本機執行時，預設送到 mybinder.org 的個人教室，首次啟動需等待。可取消下方勾選改送 play.golang.org。本機載入失敗會改用 Go Playground。請勿輸入機密。'
+      : fast
+        ? '原始程式由瀏覽器執行，輸入和參數可修改。改動程式、關閉加速或載入失敗時，按執行會送至 ' +
+          (v.lang === 'go' ? 'play.golang.org' : 'play.rust-lang.org') +
+          '。請勿填入機密。'
+        : native
+          ? '預設送至 play.rust-lang.org。選用 Binder 可在預熱教室執行同一組檔案鎖與多執行緒測試。請勿填入私人資料。'
+          : reusable
+            ? '在瀏覽器執行。原版搭配預設輸入可沿用已載入的 Python 環境 60 秒。自行修改會使用獨立環境。'
+            : cloud
+              ? '免安裝。按「執行」會將程式與輸入送至公開服務 mybinder.org 的臨時環境。請勿填入機密或執行不可信的程式。首次啟動可能需數分鐘。可先啟動教室，準備期間能繼續編輯，不會送出程式。'
+              : local
+                ? '只在你的私人容器執行。請勿執行他人提供、未經確認的程式。'
+                : python
+                  ? '在瀏覽器的隔離區執行。首次下載 Python 需要幾秒鐘。'
+                  : '按下執行會將目前的程式與輸入傳送至 ' +
+                    (v.lang === 'go' ? 'play.golang.org' : 'play.rust-lang.org') +
+                    '。請勿填入密碼或私人資料。'
     const special =
       !local &&
       !cloud &&
@@ -416,11 +420,14 @@ const Studio = (() => {
         : native
           ? '<label class="boost"><input type="checkbox" id="preferNative"> 使用 Binder 執行 9 項測試</label>'
           : '') +
+      (dualGo
+        ? '<label class="boost"><input type="checkbox" id="goBinder"> Go 遠端編譯使用 Binder（取消則使用 Playground）</label>'
+        : '') +
       '<div class="runrow"><button class="btn" id="execute" aria-keyshortcuts="Control+Enter Meta+Enter">' +
       I('play', 16) +
       label +
       '</button><button id="stopRun" class="btn alt" disabled>停止</button><small>Ctrl / ⌘ ↵</small></div>' +
-      (cloud || native ? '<button id="warm" class="btn alt">先啟動教室</button>' : '') +
+      (cloud || native || dualGo ? '<button id="warm" class="btn alt">先啟動教室</button>' : '') +
       '<div class="runMeter" hidden><progress id="runProgress" max="3" value="1" aria-label="執行階段"></progress><small id="runTime"></small></div>' +
       '<div class="verdict" role="status" id="runStatus">尚未執行</div>' +
       (!local && !cloud
@@ -447,8 +454,16 @@ const Studio = (() => {
       usingCloud,
       stage,
       sourceLabel = ''
+    const stream = !local && !cloud && !python && v.lang !== 'go' && typeof RustStream !== 'undefined'
     const useWasm = $('#preferWasm'),
       useNative = $('#preferNative')
+    const useGo = $('#goBinder')
+    if (useGo) {
+      useGo.checked = goBinder
+      useGo.onchange = () => {
+        goBinder = useGo.checked
+      }
+    }
     if (useNative) {
       useNative.checked = preferNative
       useNative.onchange = () => {
@@ -456,6 +471,7 @@ const Studio = (() => {
       }
     }
     if (fast && initial === v.code) LessonSpeed.warm(key)
+    if (stream && !useNative?.checked) RustStream.warm(key)
     const meter = $('.runMeter'),
       clock = $('#runTime'),
       bar = $('#runProgress')
@@ -487,7 +503,7 @@ const Studio = (() => {
       window.addEventListener('focus', checkFreshness)
       checkFreshness()
     }
-    if (warmButton && HarborOnline.connected() && (cloud || useNative?.checked)) {
+    if (warmButton && HarborOnline.connected() && (cloud || useNative?.checked || useGo?.checked)) {
       warmButton.hidden = true
       inform('教室已就緒，可直接執行。')
     }
@@ -545,6 +561,7 @@ const Studio = (() => {
         warming.edited = true
         inform('已修改，請重新按執行。' + warming.phase)
       } else if (job) cancel()
+      if (stream && !job && data.code && !useNative?.checked) RustStream.warm(key)
       if (browserPython && !job) BrowserPython.warm(Object.keys(data).length ? undefined : key)
       if ($('#terminal')?.childElementCount) inform('已修改，以下為上次結果。')
     }
@@ -581,6 +598,7 @@ const Studio = (() => {
     changed()
     $('#restore').onclick = () => {
       if (!confirm('還原程式碼和輸入？目前的草稿會被取代。')) return
+      if (stream) RustStream.release()
       editor.replace(v.code)
       if (v.cases) {
         $('#param').value = v.cases[0][0]
@@ -617,6 +635,7 @@ const Studio = (() => {
     function buttons(running) {
       $('#execute').disabled = running
       if (useWasm) useWasm.disabled = running
+      if (useGo) useGo.disabled = running || !!warming
       if (useNative) useNative.disabled = running || !!warming
       $('#stopRun').disabled = !running && !warming
       if (warmButton) warmButton.hidden = running || !!warming || HarborOnline.connected()
@@ -635,6 +654,7 @@ const Studio = (() => {
         if (job || warming) return
         const ctrl = new AbortController()
         usingCloud = true
+        if (useGo) goBinder = useGo.checked = true
         if (useNative) preferNative = useNative.checked = true
         meterStart()
         const pending = HarborOnline.prepare(ctrl.signal, (msg) => {
@@ -666,6 +686,7 @@ const Studio = (() => {
           }
         }
       }
+    if (warmButton && HarborOnline.priming() && (cloud || useNative?.checked)) warmButton.click()
     function cancel(expired = false) {
       const onlyWarm = warming && !job
       abortWarm()
@@ -753,8 +774,12 @@ const Studio = (() => {
     }
     async function run(backup = false) {
       if (job) return
-      usingCloud = !!cloud || backup || !!useNative?.checked
+      if (warming && useGo && useWasm?.checked && editor.read() === v.code) {
+        abortWarm()
+        meterEnd()
+      }
       const useLocal = useWasm?.checked && editor.read() === v.code
+      usingCloud = !!cloud || backup || !!useNative?.checked || (!useLocal && !!useGo?.checked)
       const service = v.lang === 'go' ? 'Go Playground' : 'Rust Playground'
       sourceLabel = local ? '私人容器' : python ? 'Pyodide' : useLocal ? 'WebAssembly' : service
       if (local && !password) {
@@ -784,6 +809,23 @@ const Studio = (() => {
         inform(msg)
       }
       $('#terminal').replaceChildren()
+      delete clock.dataset.transport
+      delete clock.dataset.firstOutputMs
+      function preview(out, err) {
+        if (job !== ctrl) return
+        const term = $('#terminal')
+        let live = term.querySelector('pre')
+        if (!live) {
+          live = document.createElement('pre')
+          live.tabIndex = 0
+          term.append(live)
+        }
+        const output = out || err
+        if (out && !clock.dataset.firstOutputMs)
+          clock.dataset.firstOutputMs = String(Math.round(performance.now() - started))
+        live.textContent = output.slice(-8000)
+        inform(out ? '已收到程式輸出，等待結束狀態' : 'Rust Playground 編譯訊息')
+      }
       const expire = () => {
         if (job !== ctrl) return
         cancel(true)
@@ -844,13 +886,32 @@ const Studio = (() => {
           } catch {
             signal.throwIfAborted()
             sourceLabel = service + '（備援）'
-            result = await Playground.remote(request, signal, report)
+            result = await Playground.remote(request, signal, report, preview)
           }
-        } else result = await Playground.remote(request, signal, report)
+        } else result = await Playground.remote(request, signal, report, preview)
         if (job === ctrl) {
+          clock.dataset.transport =
+            result.transport ||
+            (usingCloud
+              ? 'Binder'
+              : local
+                ? 'Docker'
+                : python
+                  ? 'Pyodide'
+                  : sourceLabel === 'WebAssembly'
+                    ? 'WASI'
+                    : 'HTTP')
           stage = bar.value = 3
           updateTime()
           show(result)
+          if (
+            fallback &&
+            !usingCloud &&
+            v.lang === 'go' &&
+            !result.ok &&
+            /timeout running program/i.test(result.err)
+          )
+            fallback.hidden = false
           if (browserPython && !backup) {
             // Skip speculative startup if the learner immediately leaves the lesson.
             setTimeout(() => {
@@ -915,6 +976,7 @@ const Studio = (() => {
       window.removeEventListener('focus', checkFreshness)
       clearInterval(tick)
       if (browserPython) BrowserPython.release()
+      if (stream) RustStream.release()
       abortWarm()
       stop()
       editor.destroy()
@@ -947,7 +1009,14 @@ const Studio = (() => {
     button.onclick = () => open(k)
     bar.prepend(button)
     if (!privateHost) {
+      if (file.cloud || LessonSpeed.kind(k) === 'native' || (file.lang === 'go' && LessonSpeed.wasm(k)))
+        HarborOnline.mount(bar.closest('.toolbar') || bar, () => {
+          if (LessonSpeed.kind(k) === 'native') preferNative = true
+          if (file.lang === 'go') goBinder = true
+        })
       const prepare = () => {
+        if (file.lang === 'go' && !file.cloud && !navigator.connection?.saveData)
+          RunIO.preconnect('https://play.golang.org')
         if (LessonSpeed.kind(k) === 'python') BrowserPython.warm(k)
         else if (LessonSpeed.wasm(k)) LessonSpeed.warm(k)
         else if (file.cloud || LessonSpeed.kind(k) === 'native') HarborOnline.connect()

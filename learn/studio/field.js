@@ -153,7 +153,12 @@ const Field = (() => {
         ? '　<a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Weather data by Open-Meteo</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>，本頁重整欄位並計算區間。'
         : '') +
       '</article>'
-    for (const button of $$('[data-field]')) button.onclick = () => Studio.open(button.dataset.field)
+    for (const button of $$('[data-field]')) {
+      button.onclick = () => Studio.open(button.dataset.field)
+      if(button.dataset.field.endsWith('net')) HarborOnline.mount(button.parentElement,()=>{})
+      if(LessonSpeed.wasm(button.dataset.field))
+        button.addEventListener('pointerenter',()=>LessonSpeed.warm(button.dataset.field),{once:true})
+    }
   }
   async function crawl() {
     const pages = []

@@ -118,6 +118,7 @@ const Playground = (() => {
     return RunIO.deadline(signal, 25000, async (cancel) => {
       const res = await fetch(url, {
         redirect: 'error',
+        priority: 'high',
         method: 'POST',
         credentials: 'omit',
         referrerPolicy: 'no-referrer',
@@ -132,7 +133,29 @@ const Playground = (() => {
       return data
     })
   }
-  function remote(job, signal, report = () => {}) {
+  function rustPayload(job) {
+    const { body, tests, offset } = rust(job)
+    return {
+      offset,
+      payload: {
+        channel: 'stable',
+        mode: 'debug',
+        edition: '2024',
+        crateType: 'bin',
+        tests,
+        code: body,
+        backtrace: false,
+      },
+    }
+  }
+  async function remote(job, signal, report = () => {}, preview = () => {}) {
+    if (items[job.key].lang !== 'go' && typeof RustStream !== 'undefined') {
+      report('正在連接 Rust Playground', 1)
+      const { offset, payload } = rustPayload(job)
+      const result = await RustStream.execute(job.key, payload, signal, report, preview)
+      if (result) return { ...result, offset, transport: 'WebSocket' }
+      signal.throwIfAborted()
+    }
     return RunIO.retry(signal, report, '自動重試編譯', (i) => {
       report(i ? '正在重新編譯與執行' : '正在編譯與執行', 2)
       return compile(job, signal)
@@ -154,21 +177,10 @@ const Playground = (() => {
       }
       return { ok: !data.Errors && !data.Status && !data.TestsFailed, out, err }
     }
-    const { body, tests, offset } = rust(job)
-    const data = await send(
-      'https://play.rust-lang.org/execute',
-      JSON.stringify({
-        channel: 'stable',
-        mode: 'debug',
-        edition: '2024',
-        crateType: 'bin',
-        tests,
-        code: body,
-        backtrace: false,
-      }),
-      signal,
-      { 'Content-Type': 'application/json' },
-    )
+    const { payload, offset } = rustPayload(job)
+    const data = await send('https://play.rust-lang.org/execute', JSON.stringify(payload), signal, {
+      'Content-Type': 'application/json',
+    })
     if (typeof data.success !== 'boolean') throw Error('Rust 回傳格式不符')
     return { ok: data.success, out: data.stdout, err: data.stderr, offset }
   }

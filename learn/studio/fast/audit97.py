@@ -58,6 +58,8 @@ def measure(page, key, folder):
     item = ITEMS[key]
     engine = "py" if item["lang"] == "py" else "go" if item["lang"] == "go" else "rs"
     launch(page, key)
+    if page.locator("#goBinder").count():
+        page.uncheck("#goBinder")
     result = {"key": key, "baseline": baseline[key], "trials": []}
     native_mode = key in native
     if native_mode:
