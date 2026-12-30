@@ -471,7 +471,11 @@ const Studio = (() => {
       }
     }
     if (fast && initial === v.code) LessonSpeed.warm(key)
-    if (stream && !useNative?.checked) RustStream.warm(key)
+    if (stream && !useNative?.checked) {
+      setTimeout(() => {
+        if (active && !job && !useNative?.checked) RustStream.warm(key)
+      }, 100)
+    }
     const meter = $('.runMeter'),
       clock = $('#runTime'),
       bar = $('#runProgress')
@@ -515,6 +519,8 @@ const Studio = (() => {
         (spent < 1000 ? Math.ceil(spent) + ' ms' : (spent / 1000).toFixed(1) + ' 秒')
     }
     function meterStart() {
+      delete clock.dataset.transport
+      delete clock.dataset.firstOutputMs
       started = performance.now()
       stage = bar.value = 1
       meter.hidden = bar.hidden = false
@@ -526,6 +532,8 @@ const Studio = (() => {
       clearInterval(tick)
       bar.hidden = true
       updateTime()
+      if (clock.dataset.transport === 'WebSocket' && stage === 3 && clock.dataset.firstOutputMs)
+        clock.textContent += ' · 首筆輸出 ' + clock.dataset.firstOutputMs + ' ms'
       $('#terminal').setAttribute('aria-busy', 'false')
     }
     function payload() {
@@ -809,8 +817,6 @@ const Studio = (() => {
         inform(msg)
       }
       $('#terminal').replaceChildren()
-      delete clock.dataset.transport
-      delete clock.dataset.firstOutputMs
       function preview(out, err) {
         if (job !== ctrl) return
         const term = $('#terminal')
@@ -915,7 +921,8 @@ const Studio = (() => {
           if (browserPython && !backup) {
             // Skip speculative startup if the learner immediately leaves the lesson.
             setTimeout(() => {
-              if (active && !job && attempt === serial) BrowserPython.warm(key)
+              if (active && !job && attempt === serial)
+                BrowserPython.warm(editor.read() === v.code ? key : undefined)
             }, 200)
           }
         }

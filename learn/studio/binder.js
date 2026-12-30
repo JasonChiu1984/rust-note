@@ -2,8 +2,8 @@
 // A launch token belongs to one disposable Binder server. Never put it in a
 // query string, a draft, an error message, or a shared site configuration.
 const HarborOnline = (() => {
-  const revision = '3c5269514fecd2e87a1e339da89291677afaae87'
-  const build = '/build/gh/JasonChiu1984/rust-note/' + revision
+  const revision = '4c092dc7eb2d2d18fb46af3aa92fe11f82cc7523'
+  const build = '/build/gh/JasonChiu1984/rust-note/'
   const phases = {
     waiting: '等待 Binder 分配資源',
     fetching: '正在取得教材',
@@ -15,7 +15,7 @@ const HarborOnline = (() => {
   const options = { credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' }
   const hubs = ['gesis.mybinder.org', '2i2c.mybinder.org']
   let session,
-    nextHub = Math.random() < 0.5 ? 0 : 1
+    nextHub = 0
 
   function sessionInfo({ url, token }) {
     const server = new URL(url)
@@ -37,7 +37,7 @@ const HarborOnline = (() => {
 
   async function launch(signal, report, reset, hub) {
     report('正在連接 Binder · ' + hub)
-    const response = await fetch('https://' + hub + build, {
+    const response = await fetch('https://' + hub + build + revision, {
       ...options,
       signal,
       headers: { Accept: 'text/event-stream' },
@@ -69,7 +69,8 @@ const HarborOnline = (() => {
           if (Object.hasOwn(phases, phase) && phase !== previous) {
             // Heartbeats and repeated wait messages cannot extend the deadline.
             previous = phase
-            reset(phase === 'building' || phase === 'pushing' ? 300000 : 90000)
+            const prebuiltLaunch = phase === 'launching' && hub === hubs[0]
+            reset(prebuiltLaunch ? 45000 : phase === 'building' || phase === 'pushing' ? 300000 : 90000)
             report(phases[phase])
           }
         }
@@ -84,6 +85,7 @@ const HarborOnline = (() => {
   // An editor that opens before launch completes takes over that same request.
   let lessonStart
   function mount(container, onSelect) {
+    connect()
     const row = document.createElement('div')
     row.className = 'primer'
     row.innerHTML =
@@ -91,7 +93,9 @@ const HarborOnline = (() => {
     const button = row.querySelector('button')
     const status = row.querySelector('span')
     container.after(row)
+    let refresh
     function draw() {
+      clearTimeout(refresh)
       if (!row.isConnected) return
       const waiting = lessonStart && !lessonStart.ctrl.signal.aborted
       const fresh = freshFor()
@@ -102,9 +106,10 @@ const HarborOnline = (() => {
         : fresh
           ? '這個分頁可沿用教室。'
           : '讀題時預先準備教室，按執行才送出程式。'
-      if (fresh) setTimeout(draw, fresh + 10)
-      else if (waiting) setTimeout(draw, 500)
+      if (fresh) refresh = setTimeout(draw, fresh + 10)
+      else if (waiting) refresh = setTimeout(draw, 500)
     }
+    row.refresh = draw
     draw()
     button.onclick = async () => {
       if (lessonStart) {
@@ -113,7 +118,7 @@ const HarborOnline = (() => {
       }
       onSelect()
       const ctrl = new AbortController()
-      const launch = { ctrl, phase: '正在連接教室', started: performance.now() }
+      const launch = { ctrl, phase: '正在連接教室' }
       lessonStart = launch
       const timer = setTimeout(() => ctrl.abort(Error('啟動逾時')), 720000)
       launch.pending = start(ctrl.signal, (msg) => {
@@ -181,6 +186,7 @@ const HarborOnline = (() => {
       })
     }
     signal.throwIfAborted()
+    document.querySelector('.primer')?.refresh?.()
     return session
   }
   async function execute(request, signal, report, stopped) {

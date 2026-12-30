@@ -37,7 +37,7 @@ const RustStream = (() => {
       closed = true
       if (current === session) current = null
       clearTimeout(expiry)
-      if (reason) retryAfter = Date.now() + 30000
+      if (reason && reason.name !== 'AbortError') retryAfter = Date.now() + 30000
       accept(false)
       if (active) active.finish(null, reason || Error('已關閉串流。'))
       ws.onopen = ws.onclose = ws.onerror = ws.onmessage = null
@@ -52,7 +52,13 @@ const RustStream = (() => {
     }
     const hello = ++sequence
     expiry = setTimeout(lost, 2200)
-    ws.onopen = () => send('websocket/connected', hello, { iAcceptThisIsAnUnsupportedApi: true })
+    ws.onopen = () => {
+      try {
+        send('websocket/connected', hello, { iAcceptThisIsAnUnsupportedApi: true })
+      } catch {
+        lost()
+      }
+    }
     ws.onclose = ws.onerror = lost
     ws.onmessage = (e) => {
       let packet
@@ -91,7 +97,6 @@ const RustStream = (() => {
             send(prefix + 'Kill', id)
           } catch {}
           close(signal.reason)
-          retryAfter = 0
         }
         const timer = setTimeout(() => close(Error('串流執行超過 25 秒。已中斷等待，未重送程式。')), 25000)
         function finish(value, error) {
