@@ -10,9 +10,9 @@
 
 開啟 [Python](https://jasonchiu1984.github.io/rust-note/#s24/py)、[Go](https://jasonchiu1984.github.io/rust-note/#s24/go) 或 [Rust](https://jasonchiu1984.github.io/rust-note/#c2/demo)，按「編輯執行」修改程式，再按 Ctrl+Enter 或 ⌘+Enter。執行後可查看輸出、原始診斷和中文排錯建議。
 
-全部 **263 個範例**都能在網頁直接執行。Python 單檔用瀏覽器。50 個 Rust 與 SQL 範例、29 個 Go 範例可直接在瀏覽器執行原版。改寫後，編輯器會把程式交給官方 Playground 編譯。另有 26 個需要完整工作區、CGO 或本機連線的範例，按「執行」時會自動啟動 Binder 臨時教室。免安裝、免登入。首次建置可能需要幾分鐘，公共服務額滿時請稍後重試。程式與輸入會交給畫面上標示的執行服務，請勿輸入機密。
+全部 **263 個範例**都能在網頁直接執行。Python 單檔用瀏覽器。50 個 Rust 與 SQL 範例、29 個 Go 範例可直接在瀏覽器執行原版。改寫 Rust 後可在編譯期間看到 Rust Playground 的即時輸出。上述 29 個 Go 範例改寫後預設送至 Binder，也能取消勾選改用 Go Playground。另有 26 個需要完整工作區、CGO 或本機連線的範例，按「執行」時會自動啟動 Binder 臨時教室。免安裝、免登入。首次建置可能需要幾分鐘，公共服務額滿時請稍後重試。程式與輸入會交給畫面上標示的執行服務，請勿輸入機密。
 
-開啟完整專案後可按「先啟動教室」，邊讀邊等。執行區會顯示階段、秒數與重試狀態。遇到外部服務中斷時，請看[備援操作](learn/studio/README.md#等待時可以做什麼)與[最近 97 題逐題實測及評分](learn/studio/fast/REPORT.md)。
+在需要原生環境的課程頁按「先啟動 Binder」，可以邊讀題邊準備。開啟編輯器後會沿用同一次啟動。執行區會顯示階段、秒數與重試狀態。遇到外部服務中斷時，請看[備援操作](learn/studio/README.md#等待時可以做什麼)與[93 題修改後的編譯與診斷實測](learn/studio/fast/EDIT93.md)。
 
 [逐題校閱與驗收紀錄](learn/studio/AUDIT.md) 收錄 263 個範例的原版、修改版與錯誤診斷，另含 225 組教材變更實測。
 

@@ -3,10 +3,23 @@
 import argparse
 import csv
 import json
+import re
 from pathlib import Path
 from statistics import mean, median
 
 from audit93 import audit, groups, previous
+
+earlier = {
+    r["review"]["key"]: r["review"]["trials"][3]
+    for r in map(json.loads, (audit.HERE / "review.jsonl").read_text().splitlines())
+}
+
+
+def cargo(trial):
+    if trial["engine"] != "Rust Playground":
+        return ""
+    match = re.search(r"Finished .*? in ([\d.]+)s", trial["err"])
+    return float(match[1]) if match else ""
 
 
 def validate(r):
@@ -24,6 +37,18 @@ def validate(r):
     assert r["median"] == median(t["seconds"] for t in trials[:3])
     assert r["prior_edit"] == float(previous[key]["edit"])
     assert r["prior_error"] == float(previous[key]["error"])
+    assert earlier[key]["seconds"] == r["prior_edit"]
+    base, edited = (
+        ("WASI", {"WebSocket", "HTTP"})
+        if r["group"] <= 10
+        else ("WASI", {"Binder"})
+        if r["group"] <= 16
+        else ("Pyodide", {"Pyodide"})
+        if r["group"] <= 19
+        else ("Binder", {"WebSocket", "HTTP"})
+    )
+    assert all(t["transport"] == base for t in trials[:3])
+    assert all(t["transport"] in edited for t in trials[3:])
     grade = r["grade"]
     assert len(grade["parts"]) == 5 and grade["note"]
     for mark, limit in zip(grade["parts"], [30, 20, 20, 20, 10], strict=True):
@@ -43,6 +68,8 @@ def validate(r):
         "edit_service": edit["transport"],
         "previous_edit_s": r["prior_edit"],
         "edit_s": edit["seconds"],
+        "previous_cargo_s": cargo(earlier[key]),
+        "cargo_s": cargo(edit),
         "stream_stdout_ms": edit["firstOutputMs"] or "",
         "previous_error_s": r["prior_error"],
         "error_s": error["seconds"],
@@ -76,6 +103,24 @@ def main():
     )
     rows = [validate(r) for r in reports]
     assert len(rows) == 93 and {r["key"] for r in rows} == set(previous)
+    followups = [
+        validate(json.loads(line))
+        for line in (audit.HERE / "retest5.jsonl").read_text().splitlines()
+    ]
+    assert len(followups) == 5 and {row["key"] for row in followups} == set(groups[4])
+    second = {row["key"]: row["score"] for row in followups}
+    for row in rows:
+        row["retest_score"] = second.get(row["key"], "")
+        row["latest_score"] = second.get(row["key"], row["score"])
+    latest = [row["latest_score"] for row in rows]
+    print(
+        "latest",
+        len(latest),
+        "mean",
+        round(mean(latest), 2),
+        "at least 99",
+        sum(v >= 99 for v in latest),
+    )
     if args.publish_from:
         path.write_text(
             "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in reports)
@@ -103,7 +148,13 @@ def main():
             "at least 99",
             sum(r["score"] >= 99 for r in group),
         )
-        for phase in ["edit_s", "error_s"]:
+        for phase in ["edit_s", "error_s", "cargo_s"]:
+            if not all(
+                isinstance(r[phase], float)
+                and isinstance(r["previous_" + phase], float)
+                for r in group
+            ):
+                continue
             print(
                 phase,
                 "median",

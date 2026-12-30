@@ -1,0 +1,57 @@
+opened 正在連接 Binder · gesis.mybinder.org
+startup 6.48 ['launch'] 這個分頁可沿用教室。
+s50go edit 1.84 執行成功 Binder · 1.5 秒
+s50go error 1.42 執行失敗 Binder · 829 ms
+s51go edit 1.33 執行成功 Binder · 1.1 秒
+s51go error 1.37 執行失敗 Binder · 840 ms
+c33 edit 1.43 執行成功 Binder · 998 ms
+c33 error 0.87 執行失敗 Binder · 779 ms
+c39 edit 1.34 執行成功 Binder · 1.0 秒
+c39 error 0.87 執行失敗 Binder · 629 ms
+s08go edit 1.34 執行成功 Binder · 862 ms
+s08go error 1.01 執行失敗 Binder · 811 ms
+s10go edit 1.35 執行成功 Binder · 935 ms
+s10go error 0.86 執行失敗 Binder · 674 ms
+s11go edit 1.44 執行成功 Binder · 847 ms
+s11go error 0.86 執行失敗 Binder · 712 ms
+s12go edit 1.35 執行成功 Binder · 847 ms
+s12go error 0.87 執行失敗 Binder · 728 ms
+s13go edit 1.34 執行成功 Binder · 911 ms
+s13go error 0.86 執行失敗 Binder · 705 ms
+s15go edit 1.33 執行成功 Binder · 875 ms
+s15go error 0.85 執行失敗 Binder · 749 ms
+s17go edit 1.33 執行成功 Binder · 904 ms
+s17go error 0.9 執行失敗 Binder · 731 ms
+s18go edit 1.37 執行成功 Binder · 929 ms
+s18go error 0.89 執行失敗 Binder · 685 ms
+s20go edit 0.87 執行成功 Binder · 817 ms
+s20go error 0.87 執行失敗 Binder · 773 ms
+s23go edit 1.34 執行成功 Binder · 873 ms
+s23go error 0.89 執行失敗 Binder · 673 ms
+s25go edit 1.38 執行成功 Binder · 899 ms
+s25go error 0.87 執行失敗 Binder · 634 ms
+s26go edit 1.36 執行成功 Binder · 912 ms
+s26go error 0.89 執行失敗 Binder · 653 ms
+s28go edit 1.34 執行成功 Binder · 882 ms
+s28go error 0.88 執行失敗 Binder · 743 ms
+s29go edit 1.35 執行成功 Binder · 890 ms
+s29go error 0.95 執行失敗 Binder · 675 ms
+s30go edit 1.34 執行成功 Binder · 876 ms
+s30go error 0.9 執行失敗 Binder · 704 ms
+s35go edit 1.34 執行成功 Binder · 817 ms
+s35go error 0.88 執行失敗 Binder · 677 ms
+s37go edit 1.35 執行成功 Binder · 913 ms
+s37go error 0.88 執行失敗 Binder · 704 ms
+s39go edit 1.34 執行成功 Binder · 831 ms
+s39go error 0.92 執行失敗 Binder · 672 ms
+s40go edit 1.34 執行成功 Binder · 886 ms
+s40go error 0.87 執行失敗 Binder · 629 ms
+s41go edit 1.35 執行成功 Binder · 895 ms
+s41go error 0.9 執行失敗 Binder · 681 ms
+s45go edit 1.44 執行成功 Binder · 983 ms
+s45go error 0.9 執行失敗 Binder · 684 ms
+m01go edit 1.39 執行成功 · 符合參考值 Binder · 917 ms
+m01go error 0.87 執行失敗 Binder · 692 ms
+m02go edit 1.34 執行成功 · 符合參考值 Binder · 901 ms
+m02go error 0.88 執行失敗 Binder · 736 ms
+requests ['launch', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST', 'POST'] errors []
