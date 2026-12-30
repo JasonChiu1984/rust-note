@@ -24,7 +24,7 @@ RUN cargo build --locked --tests --examples --bins && cargo clippy --locked --al
 RUN cd modules && go build -mod=readonly -o /home/student/lessons/ ./m03 ./m04 ./m06 ./m09 ./m11 ./m12
 # Build the standard library and test harness once. No test outcomes are
 # cached: each submitted test still runs under go test -count=1.
-RUN cd /lab/atlas && go build ./... && go test -run '^$' ./s50 ./s51
+RUN cd /lab/atlas && go build ./... && go test -c -o /dev/null ./s50 ./s51
 COPY learn/studio/paths.json learn/studio/container.py binder/harbor_lab.py /runner/
 ENV HARBOR_ONLINE=1
 COPY binder/harbor_lab.json /usr/local/etc/jupyter/jupyter_server_config.d/harbor_lab.json
